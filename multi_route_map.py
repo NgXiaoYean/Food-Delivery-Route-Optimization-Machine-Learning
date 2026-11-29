@@ -20,10 +20,13 @@ COORDS = (
     "Delivery_location_latitude", "Delivery_location_longitude",
 )
 COLORS = {
+    "DQN": "#2563eb",
+    "Double DQN": "#7c3aed",
+    "Dueling DQN": "#0891b2",
+    "D3QN": "#ea580c",
     "Greedy (nearest first)": "#94a3b8",
     "Planner (oracle)": "#334155",
-    "D3QN single model": "#2563eb",
-    "D3QN ensemble": "#ea580c",
+    "D3QN ensemble": "#dc2626",
 }
 
 
@@ -50,7 +53,7 @@ def test_order_locations(csv_path: Path) -> pd.DataFrame:
 
 
 def _projection(run: dict, setup: dict, locations: pd.DataFrame):
-    start_r, start_c = run["start"]
+    start_r, start_c = run["pickup"]["restaurants"][0] if run.get("pickup") else run["start"]
     if setup["mode"] == "dataset" and setup.get("order_indices"):
         row = locations.iloc[int(setup["order_indices"][0])]
         lat0, lon0 = float(row[COORDS[0]]), float(row[COORDS[1]])
@@ -84,8 +87,10 @@ def build_map(runs: dict, primary: str, setup: dict, locations: pd.DataFrame) ->
     """Draw the exact simulated cell paths and stop order over real map tiles."""
     selected = runs[primary]
     project, anchor_text = _projection(selected, setup, locations)
-    map_view = folium.Map(location=project(selected["start"]), zoom_start=12, tiles="OpenStreetMap", control_scale=True, scrollWheelZoom=False)
-    bounds = [project(selected["start"])]
+    pickup = selected.get("pickup")
+    map_start = pickup["restaurants"][0] if pickup else selected["start"]
+    map_view = folium.Map(location=project(map_start), zoom_start=12, tiles="OpenStreetMap", control_scale=True, scrollWheelZoom=False)
+    bounds = [project(map_start)]
 
     for row, col in zip(*selected["hotspots"].nonzero()):
         point = project((int(row), int(col)))
@@ -93,6 +98,14 @@ def build_map(runs: dict, primary: str, setup: dict, locations: pd.DataFrame) ->
             point, radius=4, color="#d97706", weight=1, fill=True,
             fill_color="#fbbf24", fill_opacity=0.65,
             tooltip="Simulated traffic jam",
+        ).add_to(map_view)
+
+    if pickup and pickup["steps"]:
+        pickup_points = [project(cell) for cell in pickup["path"]]
+        bounds.extend(pickup_points)
+        folium.PolyLine(
+            pickup_points, color="#15803d", weight=5, opacity=0.95,
+            dash_array="9, 6", tooltip=f"Restaurant pickups · {pickup['minutes']:.1f} min",
         ).add_to(map_view)
 
     # Draw other policies first so the selected route remains visible on top.
@@ -106,11 +119,27 @@ def build_map(runs: dict, primary: str, setup: dict, locations: pd.DataFrame) ->
             tooltip=name.replace("D3QN", "AI: D3QN"),
         ).add_to(map_view)
 
-    folium.Marker(
-        project(selected["start"]),
-        tooltip="Rider starts here (orders already picked up)",
-        icon=folium.Icon(color="green", icon="play"),
-    ).add_to(map_view)
+    if pickup:
+        for index, cell in enumerate(pickup["restaurants"]):
+            letter = chr(65 + index)
+            description = ("Rider starts and collects orders" if index == 0 else "Collects orders")
+            if index == len(pickup["restaurants"]) - 1:
+                description += "; AI delivery route starts"
+            folium.Marker(
+                project(cell), tooltip=f"Restaurant {letter} · {description}",
+                icon=folium.DivIcon(
+                    html=(f'<div style="background:#15803d;color:white;border:2px solid white;'
+                          'border-radius:7px;width:28px;height:28px;text-align:center;'
+                          f'line-height:24px;font-weight:700;box-shadow:0 1px 5px #555">{letter}</div>'),
+                    icon_size=(28, 28), icon_anchor=(14, 14),
+                ),
+            ).add_to(map_view)
+    else:
+        folium.Marker(
+            project(selected["start"]),
+            tooltip="Rider starts here (orders already picked up)",
+            icon=folium.Icon(color="green", icon="play"),
+        ).add_to(map_view)
     delivered_at = {index: step for step, index in selected["events"]}
     for index, cell in enumerate(selected["dests"]):
         point = project(cell)
@@ -142,4 +171,6 @@ def build_map(runs: dict, primary: str, setup: dict, locations: pd.DataFrame) ->
         "pins are projected from the 10×10 simulation grid. They are illustrative positions, "
         "not recorded GPS tracks or road-level directions."
     )
+    if pickup and pickup["steps"]:
+        caption += " The green restaurant pickup route uses a simple fastest-time rule; D3QN plans deliveries from the last restaurant."
     return map_view.get_root().render(), caption

@@ -20,9 +20,21 @@ def prepare_trip(env, seed, setup):
             raise ValueError("Choose different valid dataset orders for each customer.")
         rows = [env.orders.iloc[i] for i in indices]
         env.traffic, env.weather = int(rows[0]["traffic"]), int(rows[0]["weather"])
+        pickup = setup.get("pickup")
+        restaurants = ([tuple(int(x) for x in cell) for cell in pickup["restaurants"]]
+                       if pickup and pickup.get("restaurants") else [env.pos])
+        if pickup and not 1 <= len(restaurants) <= len(rows):
+            raise ValueError("Choose between one restaurant and the number of customers.")
         env.dests = []
-        for row in rows:
-            env.dests.append(env._place_dest(float(row["distance_km"]), set(env.dests)))
+        for index, row in enumerate(rows):
+            taken = set(env.dests)
+            if pickup:
+                env.pos = restaurants[min(index, len(restaurants) - 1)]
+                # Each dataset distance starts at its assigned restaurant.
+                taken.update(restaurants)
+            env.dests.append(env._place_dest(float(row["distance_km"]), taken))
+        if pickup:
+            env.pos = restaurants[-1]  # delivery model starts after all orders are collected
         env.deadlines = [float(row["time_taken"]) for row in rows]
         if env.dynamic:
             late_index = int(setup["late_index"])
@@ -50,6 +62,19 @@ def prepare_trip(env, seed, setup):
 
     if not 1 <= len(env.dests) <= K_MAX - int(env.dynamic):
         raise ValueError("Choose fewer starting customers when a new order will arrive.")
+    if setup.get("pickup"):
+        restaurants = ([tuple(int(x) for x in cell) for cell in setup["pickup"]["restaurants"]]
+                       if setup["pickup"].get("restaurants") else [env.pos])
+        if env.dynamic or not 1 <= len(restaurants) <= len(env.dests):
+            raise ValueError("Choose between one restaurant and the number of customers; new orders cannot use this pickup trip.")
+        if len(set(restaurants)) != len(restaurants) or not all(
+            0 <= x < env.n for cell in restaurants for x in cell
+        ):
+            raise ValueError("Restaurants need different grid squares inside the map.")
+        if env.pos != restaurants[-1]:
+            raise ValueError("The rider must start deliveries from the last restaurant.")
+        if any(cell in env.dests for cell in restaurants):
+            raise ValueError("Restaurant and customer squares must be different.")
     if len(env.deadlines) != len(env.dests) or any(t <= 0 for t in env.deadlines):
         raise ValueError("Give every customer a positive delivery target.")
     env.k = len(env.dests)

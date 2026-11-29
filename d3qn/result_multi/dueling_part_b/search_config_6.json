@@ -1,0 +1,22 @@
+{
+  "config_id": 6,
+  "lr": 0.002,
+  "gamma": 0.9,
+  "hidden": 128,
+  "weight_decay": 0.0001,
+  "dropout": 0.05,
+  "tau": 0.02,
+  "dueling": true,
+  "double": false,
+  "completed_episodes": 4000,
+  "train_and_eval_s": 722.5,
+  "success_rate": 1.0,
+  "orders_delivered_rate": 1.0,
+  "on_time_order_rate": 0.41231126596980255,
+  "avg_reward": 53.332300000000004,
+  "std_reward": 26.301154950115784,
+  "avg_steps": 11.796,
+  "avg_trip_time_min": 40.7978,
+  "avg_late_min": 19.337400000000002,
+  "avg_hotspot_steps": 1.08
+}

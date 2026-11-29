@@ -1,10 +1,11 @@
 """
 "Several deliveries" page: one rider, 1 to 3 customers, optional new order mid-trip.
-Shows the route chosen by the trained Dueling Double DQN (D3QN) agents next to two simple baselines.
+Restaurant pickups use a separate reference plan; D3QN still plans deliveries only.
+Shows the four trained Part A DQN-family agents, a tuned D3QN ensemble, and two rule-based references.
 
 Opened from the delivery choice in the sidebar.
 Run from the project root:  streamlit run app.py
-Needs the saved models in d3qn/result_multi/  (made by:  python d3qn/d3qn_multi.py --stage C)
+Needs saved models in d3qn/result_multi/ (made by ladder_multi.py and d3qn_multi.py --stage C).
 """
 import sys
 from html import escape
@@ -22,6 +23,7 @@ import streamlit.components.v1 as components
 
 from ui_shared import apply_theme, html_kpi, page_hero, route_tabs, sidebar_header, step_head
 from env_multi import MultiDeliveryEnv
+from pages.multi_pickup_demo import plan_pickup_route
 from pages.multi_trip_setup import prepare_trip
 from multi_route_map import build_map, test_order_locations
 
@@ -34,15 +36,20 @@ WEATHER_ICONS = {0: "☀️", 1: "🌬️", 2: "🌫️", 3: "⛈️"}
 
 # Internal method name -> (short label, colour, one-line explanation)
 METHODS = {
+    "DQN": ("DQN", "#2563eb", "Standard Deep Q-Network trained for several deliveries."),
+    "Double DQN": ("Double DQN", "#7c3aed", "Uses separate networks to select and score the next move."),
+    "Dueling DQN": ("Dueling DQN", "#0891b2", "Separates the value of a situation from the advantage of each move."),
+    "D3QN": ("D3QN", "#ea580c", "Combines Double DQN and Dueling DQN."),
+    "D3QN ensemble": ("D3QN ensemble · tuned", "#dc2626",
+                      "Part B: several tuned D3QN models vote on each move; trained separately from the four-model comparison."),
     "Greedy (nearest first)": ("Nearest customer first", "#9a9a9a",
                                "Simple rule: always drive to the closest customer, ignoring traffic."),
     "Planner (oracle)": ("Perfect-knowledge planner", "#333333",
                          "Sees the whole traffic map in advance. A best-case reference, not a real rider."),
-    "D3QN single model": ("AI: D3QN (1 model)", "#7fb2e5",
-                          "One trained Dueling Double DQN. Only sees nearby traffic, like a real rider."),
-    "D3QN ensemble": ("AI: D3QN (team of models)", "#d62728",
-                      "Several trained D3QN models vote on each move. Usually the most reliable AI."),
 }
+PART_A_MODELS = ("DQN", "Double DQN", "Dueling DQN", "D3QN")
+REFERENCE_METHODS = ("Greedy (nearest first)", "Planner (oracle)")
+CHECKPOINT_NAMES = dict(zip(PART_A_MODELS, ("dqn", "double_dqn", "dueling_dqn", "d3qn")))
 SCENARIOS = {
     "Normal trip": "All orders are known when the rider leaves.",
     "A new order arrives mid-trip": "An extra customer is added while the rider is already driving.",
@@ -59,7 +66,7 @@ apply_theme()
 
 
 @st.cache_resource(show_spinner="Loading data and trained models ...")
-def load_everything():
+def load_everything(inventory):
     import d3qn_multi as dm
     from ensemble_multi import make_ensemble_policy
     from env_multi import greedy_policy_multi, planner_policy_multi
@@ -68,13 +75,46 @@ def load_everything():
     paths = sorted(RESULT_DIR.glob("d3qn_multi_seed*.pt"))
     nets = [dm.load_model(p)[0] for p in paths]
     policies = {"Greedy (nearest first)": greedy_policy_multi, "Planner (oracle)": planner_policy_multi}
-    if nets:
-        policies["D3QN single model"] = dm.make_policy(nets[0])
+    selected_checkpoints = {}
+    validation_leader = None
+    runs_path = RESULT_DIR / "ladder_default_runs.csv"
+    if runs_path.exists():
+        runs = pd.read_csv(runs_path)
+        counts = runs.groupby("variant")["seed"].nunique()
+        if all(counts.get(name, 0) >= 3 for name in PART_A_MODELS):
+            means = runs.groupby("variant")[["success_rate", "on_time_order_rate",
+                                            "avg_trip_time_min", "avg_reward"]].mean()
+            validation_leader = means.sort_values(
+                ["success_rate", "on_time_order_rate", "avg_trip_time_min", "avg_reward"],
+                ascending=[False, False, True, False],
+            ).index[0]
+        for name in PART_A_MODELS:
+            options = runs[runs["variant"] == name].copy()
+            options["path"] = options["seed"].map(
+                lambda seed: RESULT_DIR / f"ladder_default_{CHECKPOINT_NAMES[name]}_seed{int(seed)}.pt")
+            options = options[options["path"].map(Path.exists)]
+            if options.empty:
+                continue
+            # Success first, then on-time orders, travel time and reward on validation trips.
+            best = options.sort_values(
+                ["success_rate", "on_time_order_rate", "avg_trip_time_min", "avg_reward"],
+                ascending=[False, False, True, False],
+            ).iloc[0]
+            policies[name] = dm.make_policy(dm.load_model(best["path"])[0])
+            selected_checkpoints[name] = best
     if len(nets) >= 2:
         policies["D3QN ensemble"] = make_ensemble_policy(nets)
     envs = {"Normal trip": ctx["test_env"], "A new order arrives mid-trip": ctx["dynamic_env"],
             "Unfamiliar traffic map": ctx["unseen_map_env"]}
-    return envs, policies, len(nets)
+    return envs, policies, selected_checkpoints, validation_leader
+
+
+def model_inventory():
+    """Refresh cached models when training adds a checkpoint or results file."""
+    return tuple((p.name, p.stat().st_mtime_ns) for p in sorted(
+        [*RESULT_DIR.glob("ladder_default_*.pt"), *RESULT_DIR.glob("d3qn_multi_seed*.pt"),
+         RESULT_DIR / "ladder_default_runs.csv"]
+    ) if p.exists())
 
 
 @st.cache_data(show_spinner=False)
@@ -85,8 +125,16 @@ def map_order_locations():
 def rollout(env, policy, seed, setup):
     """Drive one trip and record the path and the delivery events."""
     prepare_trip(env, seed, setup)
+    pickup = None
+    if setup.get("pickup"):
+        restaurants = setup["pickup"].get("restaurants") or [env.pos]
+        pickup = plan_pickup_route(env, restaurants)
+        # D3QN begins at the last restaurant; its clock includes earlier pickup legs.
+        env.elapsed_min = pickup["minutes"]
     start, n0 = env.pos, len(env.dests)
-    trail, events, delivered_at, new_order_step, new_order_time, total, hot = [env.pos], [], {}, None, None, 0.0, 0
+    trail, events, delivered_at, new_order_step, new_order_time = [env.pos], [], {}, None, None
+    total = pickup["reward"] if pickup else 0.0
+    hot = pickup["hotspots"] if pickup else 0
     done, info = False, {}
     while not done:
         before_flags, before_n = list(env.delivered_flags), len(env.dests)
@@ -105,7 +153,8 @@ def rollout(env, policy, seed, setup):
     return dict(trail=trail, start=start, dests=list(env.dests), deadlines=list(env.deadlines), events=events,
                 new_order_step=new_order_step, new_order_time=new_order_time, n_initial=n0,
                 delivered_at=delivered_at, reward=total, hot=hot, info=info,
-                hotspots=env.hotspots.copy(), traffic=env.traffic, weather=env.weather)
+                hotspots=env.hotspots.copy(), traffic=env.traffic, weather=env.weather,
+                pickup=pickup)
 
 
 def draw(runs, n):
@@ -117,13 +166,25 @@ def draw(runs, n):
     ax.set_xticks([]); ax.set_yticks([])
     for spine in ax.spines.values():
         spine.set_visible(False)
+    if ref["pickup"] and ref["pickup"]["steps"]:
+        pickup_y, pickup_x = zip(*ref["pickup"]["path"])
+        ax.plot(pickup_x, pickup_y, color="#15803d", lw=2.8, linestyle="--", zorder=3,
+                label="Restaurant pickups")
     for j, (name, r) in enumerate(runs.items()):
         ys, xs = zip(*r["trail"])
         off = (j - (len(runs) - 1) / 2) * 0.07
         ax.plot(np.array(xs) + off, np.array(ys) + off, color=METHODS.get(name, (0, "C0"))[1],
                 lw=2.4, alpha=0.9, label=label(name))
-    sr, sc = ref["start"]
-    ax.scatter([sc], [sr], marker="o", s=160, color="#2ca02c", edgecolor="black", zorder=5, label="Rider starts here")
+    if ref["pickup"]:
+        for index, cell in enumerate(ref["pickup"]["restaurants"]):
+            letter = chr(65 + index)
+            row, col = cell
+            ax.scatter([col], [row], marker="s", s=230, color="#15803d", edgecolor="black", zorder=5)
+            ax.annotate(letter, (col, row), ha="center", va="center", fontsize=9,
+                        zorder=6, color="white", weight="bold")
+    else:
+        sr, sc = ref["start"]
+        ax.scatter([sc], [sr], marker="o", s=160, color="#2ca02c", edgecolor="black", zorder=5, label="Rider starts here")
     for i, (r, c) in enumerate(ref["dests"]):
         is_new = i >= ref["n_initial"]
         ax.scatter([c], [r], marker="*", s=460, color="#ff7f0e" if is_new else "#1f77b4", edgecolor="black", zorder=6)
@@ -138,10 +199,10 @@ def draw(runs, n):
 # SIDEBAR: trip inputs and route-planner choice
 # ==============================================================================
 try:
-    envs, policies, n_models = load_everything()
+    envs, policies, selected_checkpoints, validation_leader = load_everything(model_inventory())
     load_error = None
 except Exception as exc:  # missing data or models: tell the user exactly what to run
-    envs, policies, n_models, load_error = {}, {}, 0, exc
+    envs, policies, selected_checkpoints, validation_leader, load_error = {}, {}, {}, None, exc
 
 if load_error is None:
     test_orders = envs["Normal trip"].orders
@@ -171,14 +232,25 @@ with st.sidebar:
 
         if source == "From dataset":
             example_trip = st.toggle("Use a ready-made example trip", value=False,
-                                     help="Reproduce one of the original numbered test trips.")
+                                     help="Reproduce one of the original numbered test trips; orders are already picked up.")
             if example_trip:
                 seed = st.number_input("Example trip number (0–499)", 0, 499, 7, step=1,
                                        help="Every planner sees the same generated test trip.")
                 setup = {"mode": "example"}
+                st.caption("This saved example starts after pickup, so restaurant count is unavailable.")
             else:
-                n_customers = st.segmented_control("Customers at start", customer_options,
-                                                   default=2, key=f"dataset_count_{is_dynamic}")
+                n_customers = st.segmented_control(
+                    "Customers at start", customer_options,
+                    default=2, key=f"dataset_count_{is_dynamic}")
+                n_restaurants = (st.segmented_control(
+                    "Restaurants to collect from", list(range(1, n_customers + 1)),
+                    default=1, key=f"dataset_restaurants_{n_customers}") if not is_dynamic else 1)
+                if is_dynamic:
+                    st.caption("The new mid-trip order is already picked up; restaurant stops are not simulated here.")
+                else:
+                    st.caption("Collect all orders at Restaurant A if you choose 1. With more restaurants, "
+                               "the rider visits A, B, then C before delivering. Extra orders are collected "
+                               "at the last restaurant.")
                 available = list(range(len(test_orders)))
                 selected = []
                 for i in range(n_customers):
@@ -188,6 +260,10 @@ with st.sidebar:
                     selected.append(choice)
                     available.remove(choice)
                 setup = {"mode": "dataset", "order_indices": selected}
+                if not is_dynamic:
+                    dataset_restaurants = [(4, 3), (4, 6), (6, 6)]
+                    setup["pickup"] = {"restaurants": dataset_restaurants[:n_restaurants]
+                                       if n_restaurants > 1 else []}
                 if is_dynamic:
                     setup["late_index"] = st.selectbox("Order arriving mid-trip", available,
                                                          index=min(9, len(available) - 1),
@@ -198,20 +274,42 @@ with st.sidebar:
                 st.caption("These are separate test-set orders combined into a simulated trip, "
                            "not a recorded group delivery. Their distances become grid destinations; "
                            "historical times act as delivery targets. The first order sets traffic and weather.")
+                if n_restaurants > 1 and not is_dynamic:
+                    st.caption("The restaurant stops are illustrative grid locations, not the recorded GPS "
+                               "positions of the selected dataset orders.")
         else:
-            n_customers = st.segmented_control("Customers at start", customer_options,
-                                               default=2, key=f"custom_count_{is_dynamic}")
+            n_customers = st.segmented_control(
+                "Customers at start", customer_options,
+                default=2, key=f"custom_count_{is_dynamic}")
+            n_restaurants = (st.segmented_control(
+                "Restaurants to collect from", list(range(1, n_customers + 1)),
+                default=1, key=f"custom_restaurants_{n_customers}") if not is_dynamic else 1)
+            if is_dynamic:
+                st.caption("The new mid-trip order is already picked up; restaurant stops are not simulated here.")
+            else:
+                st.caption("The rider collects all orders before delivery. Extra orders come from the last restaurant.")
             traffic = st.segmented_control("Traffic", list(TRAFFIC), default=1,
                                            format_func=lambda x: TRAFFIC[x])
             weather = st.segmented_control("Weather", list(WEATHER), default=0,
                                            format_func=lambda x: WEATHER[x])
             jam_pct = st.slider("Traffic-jam blocks", 0, 50, 15, 5, format="%d%%")
             defaults = [(2, 6), (7, 3), (8, 8)]
-            with st.expander("Set rider and customer locations", expanded=True):
+            with st.expander("Set restaurants and customers" if not is_dynamic else
+                             "Set rider and customer locations", expanded=True):
                 st.caption("Choose cells on the 10×10 grid. Row 0 is the top; column 0 is the left.")
-                col1, col2 = st.columns(2)
-                start = (col1.number_input("Rider row", 0, 9, 4),
-                         col2.number_input("Rider column", 0, 9, 4))
+                restaurants = []
+                for i in range(n_restaurants if not is_dynamic else 0):
+                    col1, col2 = st.columns(2)
+                    row, col = [(4, 4), (4, 6), (6, 6)][i]
+                    letter = chr(65 + i)
+                    restaurants.append((col1.number_input(f"Restaurant {letter} row", 0, 9, row),
+                                        col2.number_input(f"Restaurant {letter} column", 0, 9, col)))
+                if not is_dynamic:
+                    start = restaurants[-1]
+                else:
+                    col1, col2 = st.columns(2)
+                    start = (col1.number_input("Rider row", 0, 9, 4),
+                             col2.number_input("Rider column", 0, 9, 4))
                 destinations = []
                 for i in range(n_customers):
                     col1, col2 = st.columns(2)
@@ -223,6 +321,8 @@ with st.sidebar:
             setup = {"mode": "custom", "start": start, "destinations": destinations,
                      "deadlines": deadlines, "traffic": traffic, "weather": weather,
                      "hotspot_frac": jam_pct / 100}
+            if not is_dynamic:
+                setup["pickup"] = {"restaurants": restaurants}
             seed = 7
             if is_dynamic:
                 setup["arrival_step"] = st.number_input("New order arrives after step", 3, 8, 5)
@@ -234,41 +334,61 @@ with st.sidebar:
                            "from the rider when the order arrives.")
 
         step_head(2, "Choose a route planner")
-        preferred = next((name for name in ("D3QN ensemble", "D3QN single model", "Greedy (nearest first)")
-                          if name in policies), next(iter(policies)))
-        primary = st.selectbox(
-            "Route planner", list(policies), index=list(policies).index(preferred),
-            format_func=lambda name: label(name) if name.startswith("D3QN") else f"Reference: {label(name)}",
-        )
+        available_part_a = [name for name in PART_A_MODELS if name in policies]
+        if available_part_a:
+            primary = st.selectbox(
+                "Route planner", available_part_a,
+                index=available_part_a.index(validation_leader) if validation_leader in available_part_a else 0,
+                format_func=label,
+            )
+            if validation_leader:
+                st.caption(f"Best of these four on shared validation trips: {validation_leader}. "
+                           "See Compare results for all four models.")
+        else:
+            primary = st.selectbox("Route planner", list(REFERENCE_METHODS), format_func=label)
+            st.caption("The four trained AI models are unavailable. Showing reference planners only.")
         st.caption(METHODS[primary][2])
-        st.caption("This page uses multi-order D3QN for AI routes. The five-model Part A comparison "
-                   "is under One delivery → Compare results.")
-        with st.expander("More options: compare routes"):
-            compare_all = st.toggle("Compare all planners on this trip", value=False)
-        chosen = [primary] + ([name for name in policies if name != primary] if compare_all else [])
+        if primary in selected_checkpoints:
+            row = selected_checkpoints[primary]
+            st.caption(f"Part A · 4,000 training episodes · checkpoint seed {int(row['seed'])} "
+                       "selected using validation trips.")
+        with st.expander("Compare on this trip"):
+            compare_all = st.toggle("Compare all four AI models", value=False)
+            include_ensemble = st.toggle("Add tuned D3QN team (separate experiment)", value=False) if "D3QN ensemble" in policies else False
+            include_references = st.toggle("Add simple reference planners", value=False)
+        chosen = list(dict.fromkeys(
+            [primary]
+            + ([name for name in PART_A_MODELS if name in policies] if compare_all else [])
+            + (["D3QN ensemble"] if include_ensemble else [])
+            + ([name for name in REFERENCE_METHODS if name in policies] if include_references else [])
+        ))
 
 page_hero(
     "Several deliveries · Reinforcement learning",
     "Plan several deliveries",
-    "One rider carries 1 to 3 orders. The planner must decide which customer to visit first "
-    "and which grid blocks to cross, while traffic jams slow some blocks down.",
+    "One rider serves 1 to 3 customers. Choose a ready-to-deliver trip or collect orders from up to three restaurants; "
+    "the selected planner decides the customer route after pickup.",
     ["Choose orders", "Choose a route planner", "See the route and results"],
 )
 st.write("")
 
 if load_error is not None:
     st.error(f"Could not load the multi-order models: {load_error}")
-    st.info("Run `python clean_data.py` then `python d3qn/d3qn_multi.py --stage C` first, "
-            "or copy the folder `d3qn/result_multi/` (with the d3qn_multi_seed*.pt files) from the teammate who trained it.")
+    st.info("Check `data/dataset_clean.csv` and the saved models in `d3qn/result_multi/`. "
+            "The four Part A models are made by `python d3qn/ladder_multi.py --seeds 3`; "
+            "the tuned D3QN team is made by `python d3qn/d3qn_multi.py --stage C`.")
     st.stop()
 
-if n_models == 0:
+if not any(name in policies for name in (*PART_A_MODELS, "D3QN ensemble")):
     st.markdown(
         '<div class="note warm"><span class="note-icon">ℹ️</span><div><b>The trained AI models are not on this computer.</b> '
-        "Only the two simple planners are shown. Run <code>python d3qn/d3qn_multi.py --stage C</code>, "
-        "or copy the <code>d3qn_multi_seed*.pt</code> files into <code>d3qn/result_multi/</code>.</div></div>",
+        "Only the reference methods are shown. Run <code>python d3qn/ladder_multi.py --seeds 3</code> "
+        "to train the four Part A models.</div></div>",
         unsafe_allow_html=True,
     )
+elif 0 < sum(name in policies for name in PART_A_MODELS) < len(PART_A_MODELS):
+    st.info("The multi-delivery comparison is still training. Part A shows only models with "
+            "saved checkpoints and validation results so far.")
 
 tab_trip, tab_results = route_tabs()
 
@@ -308,6 +428,10 @@ with tab_trip:
         chips = [f"📦 {total_orders} customer{'s' if total_orders != 1 else ''}",
                  f"{TRAFFIC_ICONS[ref['traffic']]} {TRAFFIC[ref['traffic']]} traffic",
                  f"{WEATHER_ICONS[ref['weather']]} {WEATHER[ref['weather']]}"]
+        if ref["pickup"]:
+            stops_label = " → ".join(f"Restaurant {chr(65 + i)}"
+                                     for i in range(len(ref["pickup"]["restaurants"])))
+            chips.insert(0, f"🏪 {stops_label} → customers")
         if ref["new_order_step"]:
             chips.append(f"🆕 New order appears at step {ref['new_order_step']}")
         st.markdown('<div class="chips">' + "".join(f'<span class="chip">{c}</span>' for c in chips) + "</div>",
@@ -331,6 +455,13 @@ with tab_trip:
             best = max(runs, key=lambda name: runs[name]["reward"])
             st.caption(f"On this trip, {label(best)} earned the highest score "
                        f"({runs[best]['reward']:.1f} points).")
+        if ref["pickup"] and len(ref["pickup"]["restaurants"]) > 1:
+            st.info(
+                f"Restaurant pickups take {ref['pickup']['minutes']:.1f} simulated minutes. "
+                "A simple fastest-time rule plans each pickup leg; D3QN plans customer deliveries "
+                "from the last restaurant. Total trip time, jam count, score and delivery targets include pickup travel. "
+                "Waiting at restaurants is not modelled, and the AI was not retrained to choose pickups."
+            )
 
         col_map, col_plan = st.columns([2.15, 1], gap="medium")
         with col_map:
@@ -353,11 +484,24 @@ with tab_trip:
                 st.pyplot(fig)
                 plt.close(fig)
                 st.caption("Red blocks = traffic jams (slower). Blue stars = customers, orange star = "
-                           "an order arriving mid-trip. The model plans on this grid.")
+                           "an order arriving mid-trip. Green dashed lines show restaurant pickups. "
+                           "The model plans customer deliveries on this grid.")
 
         with col_plan:
-            timeline = [(0.0, 0, "rider", "🛵", "Rider starts",
-                         "Starting orders are already picked up", "")]
+            if ref["pickup"]:
+                timeline = []
+                restaurant_count = len(ref["pickup"]["restaurants"])
+                for index, minute in enumerate(ref["pickup"]["arrivals"]):
+                    customers = [str(i + 1) for i in range(ref["n_initial"])
+                                 if min(i, restaurant_count - 1) == index]
+                    detail = f"Order(s) for customer(s) {', '.join(customers)}"
+                    if index == restaurant_count - 1:
+                        detail += " · AI delivery route starts"
+                    timeline.append((minute, index, "store", "🏪",
+                                     f"Pick up at Restaurant {chr(65 + index)}", detail, ""))
+            else:
+                timeline = [(0.0, 0, "rider", "🛵", "Rider starts",
+                             "Starting orders are already picked up", "")]
             if ref["new_order_time"] is not None:
                 timeline.append((ref["new_order_time"], 1, "store", "📦", "New order arrives",
                                  f"Customer {ref['n_initial'] + 1} added during the trip", ""))
@@ -367,7 +511,8 @@ with tab_trip:
                 is_on_time = arrival <= target
                 pill = '<span class="pill good">On time</span>' if is_on_time else '<span class="pill bad">Late</span>'
                 timeline.append((arrival, 2, "home", "🏠", f"Deliver to customer {index + 1}",
-                                 f"Target by {target:.0f} min · step {step}", pill))
+                                 f"Target by {target:.0f} min · "
+                                 f"{'delivery move' if ref['pickup'] else 'step'} {step}", pill))
             timeline.sort(key=lambda item: (item[0], item[1]))
             stops = []
             for minute, _, kind, icon, title, detail, pill in timeline:
@@ -387,7 +532,8 @@ with tab_trip:
                     )
             facts = [
                 ("Planner", escape(label(primary))),
-                ("Steps", str(ref["info"].get("steps", len(ref["trail"]) - 1))),
+                ("Steps", str(ref["info"].get("steps", len(ref["trail"]) - 1)
+                              + (ref["pickup"]["steps"] if ref["pickup"] else 0))),
                 ("Score", f"{ref['reward']:.1f} points"),
             ]
             facts_html = "".join(
@@ -408,31 +554,55 @@ with tab_trip:
                 info = result["info"]
                 visit_order = " → ".join(f"#{i + 1}" for _, i in result["events"]) or "none"
                 rows.append({"Planner": label(name),
-                             "Type": "AI model" if name.startswith("D3QN") else "Reference",
+                             "Type": "Part A AI" if name in PART_A_MODELS else
+                                     "Part B AI" if name == "D3QN ensemble" else "Reference",
                              "Score": round(result["reward"], 1),
                              "Delivered": f"{info.get('n_delivered', len(result['events']))}/{len(result['dests'])}",
                              "Trip time (min)": round(info.get("elapsed_min", 0.0), 1),
                              "Visit order": visit_order,
                              "Late (min)": round(info.get("late_total", 0.0), 1),
                              "Jam blocks": result["hot"],
-                             "Steps": info.get("steps")})
+                             "Steps": info.get("steps", 0) + (result["pickup"]["steps"] if result["pickup"] else 0)})
             results = pd.DataFrame(rows)
-            if compare_all:
-                for group in ("AI model", "Reference"):
+            if compare_all or include_ensemble or include_references:
+                for group in ("Part A AI", "Part B AI", "Reference"):
                     group_rows = results[results["Type"] == group].drop(columns="Type")
                     if not group_rows.empty:
-                        st.markdown("**AI models**" if group == "AI model" else "**Reference planners**")
+                        st.markdown(f"**{group}**")
                         st.dataframe(group_rows.set_index("Planner"), width="stretch")
             else:
                 st.dataframe(results.drop(columns="Type").set_index("Planner"), width="stretch")
             st.caption("Score uses this multi-order simulator's reward rules. Visit order is the sequence of "
                        "customers reached; late minutes and jam blocks are lower when the route avoids delays. "
-                       "The perfect-knowledge planner sees the full traffic map as a best-case reference.")
+                       "The perfect-knowledge planner sees the full traffic map as a best-case reference. "
+                       + ("This demo includes the same fixed pickup route for every planner; "
+                          "saved test averages below do not include pickups."
+                          if ref["pickup"] and ref["pickup"]["steps"] else ""))
 
 with tab_results:
+    comparison_path = RESULT_DIR / "ladder_default_runs.csv"
+    if comparison_path.exists():
+        comparison = pd.read_csv(comparison_path)
+        comparison = comparison[comparison["variant"].isin(PART_A_MODELS)]
+        if not comparison.empty:
+            st.markdown("**Four DQN-family models · same multi-delivery validation trips**")
+            st.caption("Default settings, 4,000 training episodes per seed, 500 validation trips per seed. "
+                       "These results select checkpoints; they are separate from the tuned Part B ensemble below.")
+            metrics = comparison.groupby("variant").agg(
+                Seeds=("seed", "nunique"), Delivered=("success_rate", "mean"),
+                On_time=("on_time_order_rate", "mean"),
+                Time_min=("avg_trip_time_min", "mean"), Reward=("avg_reward", "mean"),
+            ).reindex(PART_A_MODELS).dropna(how="all")
+            metrics = metrics.rename(columns={"On_time": "Orders on time", "Time_min": "Avg trip time (min)",
+                                              "Reward": "Avg score", "Delivered": "All delivered"})
+            st.dataframe(metrics.round(3), width="stretch")
+            if validation_leader:
+                st.info(f"Validation leader under equal Part A settings: {validation_leader}. "
+                        "This table uses validation trips; the tuned Part B ensemble below is a separate experiment.")
     st.markdown('<div class="section-title">How the planners do over many test trips</div>'
                 '<div class="section-sub">Saved averages over generated test trips from the D3QN team’s '
-                'experiments. These results do not change when you choose orders or make a scenario above.</div>',
+                'experiments. These start after pickup and do not change when you choose orders or make '
+                'a scenario above.</div>',
                 unsafe_allow_html=True)
     summary = RESULT_DIR / "2000trips_ensemble_summary.csv"
     if summary.exists():
@@ -440,14 +610,15 @@ with tab_results:
         df = df[df["model"].isin(["Greedy", "Planner", "D3QN ensemble"])]
         df = df.assign(model=df["model"].map({"Greedy": "Nearest customer first",
                                               "Planner": "Perfect-knowledge planner",
-                                              "D3QN ensemble": "AI: D3QN (team of models)"}))
+                                              "D3QN ensemble": "D3QN ensemble · tuned (Part B)"}))
         table = df[["scenario", "model", "avg_reward", "on_time_order_rate", "avg_late_min", "avg_hotspot_steps"]]
         table = table.rename(columns={"scenario": "Situation", "model": "Planner", "avg_reward": "Avg score",
                                       "on_time_order_rate": "Orders on time", "avg_late_min": "Avg late (min)",
                                       "avg_hotspot_steps": "Avg jam blocks"})
+        is_ai = table["Planner"].str.startswith("D3QN ensemble")
         for title, matches in (
-            ("AI model · D3QN team", table["Planner"].str.startswith("AI:")),
-            ("Reference planners", ~table["Planner"].str.startswith("AI:")),
+            ("Part B AI · tuned D3QN team", is_ai),
+            ("Rule-based references", ~is_ai),
         ):
             st.markdown(f"**{title}**")
             st.dataframe(table[matches].round(2), hide_index=True, width="stretch",
