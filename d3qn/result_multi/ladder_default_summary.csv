@@ -1,7 +1,5 @@
-,avg_reward,avg_reward,avg_reward,success_rate,success_rate,success_rate,avg_hotspot_steps,avg_hotspot_steps,avg_hotspot_steps,train_time_s,train_time_s,train_time_s
-,mean,std,count,mean,std,count,mean,std,count,mean,std,count
-variant,,,,,,,,,,,,
-D3QN,53.116,0.426,5,0.998,0.001,5,0.905,0.051,5,333.06,17.813,5
-DQN,51.244,1.747,5,0.998,0.002,5,1.009,0.034,5,228.04,16.393,5
-Double DQN,51.126,1.608,5,0.995,0.003,5,0.965,0.067,5,255.6,14.172,5
-Dueling DQN,51.333,2.428,5,0.994,0.006,5,0.938,0.053,5,316.26,14.17,5
+variant,avg_reward_mean,avg_reward_std,avg_reward_count,success_rate_mean,success_rate_std,success_rate_count,on_time_order_rate_mean,on_time_order_rate_std,on_time_order_rate_count,avg_trip_time_min_mean,avg_trip_time_min_std,avg_trip_time_min_count,avg_hotspot_steps_mean,avg_hotspot_steps_std,avg_hotspot_steps_count,train_time_s_mean,train_time_s_std,train_time_s_count
+D3QN,53.116,1.476,3,0.999,0.002,3,0.415,0.01,3,40.484,0.382,3,0.933,0.085,3,861.967,439.553,3
+DQN,50.502,2.981,3,0.996,0.003,3,0.407,0.009,3,41.362,1.107,3,1.021,0.104,3,939.567,279.616,3
+Double DQN,49.487,2.14,3,0.991,0.006,3,0.405,0.008,3,40.727,0.239,3,1.101,0.111,3,761.833,382.369,3
+Dueling DQN,54.084,0.096,3,1.0,0.0,3,0.416,0.004,3,40.204,0.169,3,0.921,0.06,3,825.333,393.279,3

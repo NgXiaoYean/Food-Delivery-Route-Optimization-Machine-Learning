@@ -23,6 +23,7 @@ command skips finished runs, so it can be stopped and continued.
 
 Outputs (d3qn/result_multi/ or --result-dir): ladder_<settings>_runs.csv, ladder_<settings>_episodes.csv,
 ladder_<settings>_summary.csv, ladder_<settings>_paired.csv
+and ladder_<settings>_<variant>_seed<N>.pt checkpoints for the dashboard.
 """
 import argparse
 import json
@@ -47,6 +48,14 @@ VARIANTS = {
     "Dueling DQN": dict(double=False, dueling=True),
     "D3QN": dict(double=True, dueling=True),
 }
+CHECKPOINT_NAMES = {
+    "DQN": "dqn", "Double DQN": "double_dqn",
+    "Dueling DQN": "dueling_dqn", "D3QN": "d3qn",
+}
+
+
+def checkpoint_path(out_dir, settings, variant, seed):
+    return out_dir / f"ladder_{settings}_{CHECKPOINT_NAMES[variant]}_seed{seed}.pt"
 
 
 def model_settings(kind, out_dir):
@@ -66,14 +75,18 @@ def paired_bootstrap(a, b, n=5000, seed=0):
 
 def build_tables(runs, eps, out_dir, tag):
     runs = pd.read_csv(runs)
-    summ = (runs.groupby("variant")[["avg_reward", "success_rate", "avg_hotspot_steps", "train_time_s"]]
+    summ = (runs.groupby("variant")[["avg_reward", "success_rate", "on_time_order_rate",
+                                       "avg_trip_time_min", "avg_hotspot_steps", "train_time_s"]]
             .agg(["mean", "std", "count"]).round(3))
-    summ.to_csv(out_dir / f"ladder_{tag}_summary.csv")
+    export = summ.copy()
+    export.columns = [f"{metric}_{stat}" for metric, stat in export.columns]
+    export.to_csv(out_dir / f"ladder_{tag}_summary.csv")
     print("\n=== validation, mean and std over seeds ===\n" + summ.to_string())
 
     e = pd.read_csv(eps)
-    # average each trip over the seeds of that variant, so the bootstrap resamples TRIPS (same trips for every variant)
-    per_trip = e.groupby(["variant", "seed"])["reward"].mean().unstack(0)
+    # Each validation seed identifies the same trip for every variant. Average over
+    # training seeds first, then bootstrap paired validation trips.
+    per_trip = e.groupby(["seed", "variant"])["reward"].mean().unstack("variant")
     rows = []
     pairs = [("Double DQN", "DQN", "Double effect (no dueling)"),
              ("D3QN", "Dueling DQN", "Double effect (with dueling)"),
@@ -126,16 +139,24 @@ def main():
         for name, flags in VARIANTS.items():
             if a.only and name != a.only:
                 continue
-            if (name, seed) in done:
+            path = checkpoint_path(out, tag, name, seed)
+            if (name, seed) in done and path.exists():
                 print(f"skip {name} seed {seed} (already saved)"); continue
             cfg = {**base, **settings, **flags, "seed": seed}
             t0 = time.time()
-            net, _, _ = dm.train_agent(ctx["factory"](), cfg, verbose=False)
+            if path.exists():
+                net, saved_cfg = dm.load_model(path)
+                if saved_cfg != cfg:
+                    raise ValueError(f"Saved checkpoint settings differ from this run: {path}")
+            else:
+                net, _, _ = dm.train_agent(ctx["factory"](), cfg, verbose=False)
+                dm.save_model(net, cfg, path)
             res, ep_df = evaluate_multi(dm.make_policy(net), ctx["val_env"], n_eval, name, dm.VAL_SEED_OFFSET, return_episodes=True)
             row = {"variant": name, "seed": seed, "train_time_s": round(time.time() - t0, 1),
                    **{k: v for k, v in res.items() if k != "agent"}}
-            pd.DataFrame([row]).to_csv(runs_p, mode="a", header=not runs_p.exists(), index=False)
-            ep_df.assign(variant=name, train_seed=seed).to_csv(eps_p, mode="a", header=not eps_p.exists(), index=False)
+            if (name, seed) not in done:
+                pd.DataFrame([row]).to_csv(runs_p, mode="a", header=not runs_p.exists(), index=False)
+                ep_df.assign(variant=name, train_seed=seed).to_csv(eps_p, mode="a", header=not eps_p.exists(), index=False)
             print(f"{name:<12} seed {seed}: val reward {res['avg_reward']:.2f} | all delivered {res['success_rate']:.1%} "
                   f"| {row['train_time_s']:.0f}s", flush=True)
     if runs_p.exists():
