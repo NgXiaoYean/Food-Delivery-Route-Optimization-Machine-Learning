@@ -82,10 +82,11 @@ WEATHER_LABELS = {0: "Clear", 1: "Windy", 2: "Fog", 3: "Stormy"}
 ACTION_LABELS = {0: "Up", 1: "Down", 2: "Left", 3: "Right"}
 
 ROUTE_STYLES = {
-    "Direct Route (Baseline)": {"color": "#64748B", "weight": 3, "dash": "6, 6"},
+    "Direct Route (Baseline)": {"color": "#A21CAF", "weight": 5.5, "dash": "10, 7"},
     "Random Baseline": {"color": "#94A3B8", "weight": 2, "dash": "4, 6"},
     "Shortest-Time Planner (Dijkstra)": {"color": "#475569", "weight": 3, "dash": "4, 4"},
     "Double DQN": {"color": "#0E7490", "weight": 4, "dash": "7, 3"},
+    "Dueling DQN": {"color": "#7C3AED", "weight": 4, "dash": None},
     "Dueling Double DQN (D3QN)": {"color": "#2563EB", "weight": 4, "dash": None},
     "Deep Q-Network (DQN)": {"color": "#0891B2", "weight": 4, "dash": None},
     "Tabular Q-Learning": {"color": "#4F46E5", "weight": 4, "dash": None},
@@ -94,6 +95,7 @@ ROUTE_STYLES = {
 
 MODEL_INFO = {
     "Double DQN": ("Double DQN", "A tuned DQN variant that uses separate networks to select and evaluate actions (no dueling streams)."),
+    "Dueling DQN": ("Dueling DQN", "Learns separate state-value and action-advantage estimates. Uses the saved Part A checkpoint."),
     "Dueling Double DQN (D3QN)": ("Dueling Double DQN (D3QN)", "Adds a dueling network to Double DQN for route decisions around traffic hotspots."),
     "Deep Q-Network (DQN)": ("Deep Q-Network", "Learns which way to move using the destination and nearby traffic."),
     "Tabular Q-Learning": ("Q-Learning", "A fast lookup table learned from thousands of trips."),
@@ -303,6 +305,14 @@ def load_system_resources():
             policies["Dueling Double DQN (D3QN)"] = make_d3qn_policy(d3qn_net)
         except Exception:
             policies["Dueling Double DQN (D3QN)"] = dqn_policy_v3(d3qn_net)
+    if TORCH_AVAILABLE:
+        from compare.learning_view import catalog as comparison_catalog, load_policy
+
+        comparison = comparison_catalog()
+        dueling_stages = (comparison or {}).get("models", {}).get("Dueling DQN", {}).get("stages", [])
+        best_stage = next((stage for stage in dueling_stages if stage.get("kind") == "best"), None)
+        if best_stage and (BASE_DIR / "compare" / "checkpoints" / best_stage["file"]).is_file():
+            policies["Dueling DQN"] = load_policy("Dueling DQN", best_stage)
     if ql_agent is not None:
         from q_learning.q_learning_pipeline import make_ql_policy
         policies["Tabular Q-Learning"] = make_ql_policy(ql_agent)
@@ -730,7 +740,6 @@ def build_route_map(
     order_meta: dict,
     sims: dict,
     primary_model: str,
-    tile_style: str,
     show_hotspots: bool,
     include_pickup_leg: bool = True,
     batch_orders: list = None,
@@ -750,24 +759,10 @@ def build_route_map(
     m = folium.Map(
         location=[(rest_lat + cust_lat) / 2.0, (rest_lon + cust_lon) / 2.0],
         zoom_start=13,
-        tiles=None,
+        tiles="OpenStreetMap",
         control_scale=True,
         scrollWheelZoom=False,
     )
-    if tile_style == "Standard (OpenStreetMap)":
-        folium.TileLayer("OpenStreetMap", name="OpenStreetMap").add_to(m)
-    elif tile_style == "Clean Street (Esri)":
-        folium.TileLayer(
-            tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
-            attr="Esri",
-            name="Esri World Street",
-        ).add_to(m)
-    else:
-        folium.TileLayer(
-            tiles="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
-            attr="Esri",
-            name="Esri Light Gray",
-        ).add_to(m)
 
     # Distinct heavy traffic zone markers instead of generic floating circles
     if show_hotspots:
@@ -870,13 +865,14 @@ def build_route_map(
     }
     first_cust_lat, first_cust_lon = first_drop["cust_lat"], first_drop["cust_lon"]
 
-    ordered_models = [k for k in sims.keys() if k != primary_model] + [primary_model]
+    # Draw the direct-route dashes last so the blue route remains visible in their gaps.
+    ordered_models = [primary_model] + [k for k in sims if k != primary_model]
     for model_name in ordered_models:
         sim = sims[model_name]
         is_primary = model_name == primary_model
         style = ROUTE_STYLES.get(model_name, {"color": "#2563EB", "weight": 4, "dash": None})
         color = "#2563EB" if is_primary else style["color"]
-        weight = 4.6 if is_primary else 3.2
+        weight = 4.6 if is_primary else style["weight"]
         dash = None if is_primary else style["dash"]
 
         waypoints = extract_route_waypoints(
@@ -888,11 +884,22 @@ def build_route_map(
             all_lats.append(lat)
             all_lons.append(lon)
 
+        if not is_primary:
+            # A matching white dashed outline keeps the comparison legible on busy map tiles.
+            folium.PolyLine(
+                locations=road_coords,
+                color="#FFFFFF",
+                weight=weight + 3,
+                opacity=0.98,
+                dash_array=dash,
+                interactive=False,
+            ).add_to(m)
+
         folium.PolyLine(
             locations=road_coords,
             color=color,
             weight=weight,
-            opacity=0.92 if is_primary else 0.78,
+            opacity=0.92 if is_primary else 1.0,
             dash_array=dash,
             tooltip=f"{model_name} -> Cust {first_drop['tag']} (Order #{first_drop['order_id']}): {sim['minutes']} min",
         ).add_to(m)
@@ -1005,8 +1012,8 @@ def build_route_map(
                         '<span>Ride to restaurant</span>' +
                     '</div>' : '') +
                     (showDirect ? '<div style="display:flex;align-items:center;gap:7px;">' +
-                        '<span style="display:inline-block;width:18px;height:0;border-top:2.5px dashed #64748B;"></span>' +
-                        '<span>Direct route (for comparison)</span>' +
+                        '<span style="display:inline-block;width:18px;height:0;border-top:4px dashed #A21CAF;"></span>' +
+                        '<span>Direct route (purple dashes)</span>' +
                     '</div>' : '') +
                     '<div style="display:flex;align-items:center;gap:6px;margin-top:2px;">' +
                         '<span>🏪 Restaurant</span><span>&middot;</span>' +
@@ -1105,9 +1112,9 @@ TRAFFIC_ICONS = {0: "🟢", 1: "🟡", 2: "🟠", 3: "🔴"}
 
 # Restaurant (start) and customer (dest) cells on the 10x10 grid for custom scenarios.
 TRIP_PRESETS = {
-    "Short": {"start": (4, 3), "dest": (6, 6), "desc": "A few blocks away (about 5 blocks)."},
-    "Medium": {"start": (2, 1), "dest": (7, 6), "desc": "Across the neighbourhood (about 10 blocks)."},
-    "Cross-town": {"start": (0, 0), "dest": (9, 9), "desc": "Corner to corner across the city (18 blocks)."},
+    "Short": {"start": (4, 3), "dest": (6, 6)},
+    "Medium": {"start": (2, 1), "dest": (7, 6)},
+    "Cross-town": {"start": (0, 0), "dest": (9, 9)},
 }
 
 
@@ -1171,35 +1178,23 @@ with st.sidebar:
             "Weather", options=[0, 1, 2, 3], default=0, format_func=lambda x: WEATHER_LABELS[x]
         )
         h_pct = st.slider(
-            "Traffic jams on the map",
+            "Grid squares with traffic jams",
             5, 35, 15, 5,
             format="%d%%",
-            help="Share of city blocks with heavy traffic (travel there is 2x slower).",
+            help="The simulation has 100 grid squares. Each square has this chance of being congested; driving through one takes twice as long.",
+        )
+        st.caption(
+            f"{h_pct}% means roughly {h_pct} of the 100 grid squares have jams. "
+            "A jam doubles travel time through that square. The map marks only jams near this trip."
         )
         h_frac = h_pct / 100.0
         trip_len = st.segmented_control(
             "Trip length",
             options=list(TRIP_PRESETS.keys()),
             default="Medium",
-            help="How far the customer is from the restaurant on the AI's 10×10 city grid.",
+            help="Short, Medium and Cross-town use fixed start and customer squares on the AI's 10×10 grid. Each move goes to a neighbouring square; these are not distances in kilometres.",
         ) or "Medium"
-        st.caption(TRIP_PRESETS[trip_len]["desc"])
         (sr, sc), (dr, dc) = TRIP_PRESETS[trip_len]["start"], TRIP_PRESETS[trip_len]["dest"]
-
-        with st.expander("Advanced: exact grid cells"):
-            st.caption(
-                "The AI plans on a 10×10 grid of city blocks. Row 0 is the top edge and column 0 is the "
-                "left edge. Start is the restaurant and destination is the customer."
-            )
-            use_exact = st.toggle("Use exact cells instead of trip length", value=False)
-            if use_exact:
-                c1, c2 = st.columns(2)
-                sr = c1.number_input("Start row", 0, 9, int(sr))
-                sc = c2.number_input("Start column", 0, 9, int(sc))
-                dr = c1.number_input("Destination row", 0, 9, int(dr))
-                dc = c2.number_input("Destination column", 0, 9, int(dc))
-                if (sr, sc) == (dr, dc):
-                    st.warning("Start and destination are the same cell, so there is nothing to route.")
         custom_cfg = {
             "use_custom": True,
             "traffic": int(t_level if t_level is not None else 3),
@@ -1211,7 +1206,8 @@ with st.sidebar:
 
     # ---- Step 2: Model ----
     step_head(2, "Choose a route planner")
-    learned_models = ("Deep Q-Network (DQN)", "Double DQN", "Dueling Double DQN (D3QN)", "Tabular Q-Learning")
+    learned_models = ("Deep Q-Network (DQN)", "Double DQN", "Dueling DQN",
+                      "Dueling Double DQN (D3QN)", "Tabular Q-Learning")
     policy_names = [name for name in all_policies if name in learned_models]
     if not policy_names:
         policy_names = ["Shortest-Time Planner (Dijkstra)"]
@@ -1232,13 +1228,7 @@ with st.sidebar:
         show_baseline = st.toggle(
             "Show the direct route for comparison",
             value=False,
-            help="Draw a grey route that ignores traffic beside the chosen route.",
-        )
-        tile_style = st.selectbox(
-            "Map style",
-            options=["Standard (OpenStreetMap)", "Clean Street (Esri)", "Minimal Light (Esri)"],
-            index=2,
-            format_func=lambda s: s.split(" (")[0],
+            help="Draw a purple dashed route that ignores traffic beside the chosen blue route.",
         )
         show_hotspots = st.toggle("Show traffic jam zones", value=True)
 
@@ -1409,7 +1399,6 @@ with tab_map:
             order_meta,
             sims,
             primary_model,
-            tile_style,
             show_hotspots,
             include_pickup_leg=include_pickup_leg,
             batch_orders=batch_orders,
@@ -1749,8 +1738,8 @@ with tab_compare:
     if st.toggle("Explore extra planner benchmarks (optional)", value=False, key="show_extra_planner_benchmarks"):
         st.caption(
             "These older app policies use different checkpoints from the controlled Part A study. "
-            "Standalone Dueling DQN appears in the five-model study above, but is not wired to "
-            "the historical map policy. Ensemble and reference planners are shown separately."
+            "Dueling DQN uses its Part A best checkpoint; the other map policies use their existing "
+            "checkpoints. Ensemble and reference planners are shown separately."
         )
         section(
             "1 · What happens on the delivery you chose?",
