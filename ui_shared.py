@@ -195,6 +195,24 @@ THEME_CSS = """
         border-radius: 999px; padding: 5px 14px 5px 6px; font-size: 0.85rem; color: var(--ink-2);
     }
     .howto-step .step-num { flex: 0 0 22px; }
+
+    /* ---------- Results answer card (Compare results tabs) ---------- */
+    .answer {
+        background: var(--surface); border: 1px solid var(--line); border-left: 5px solid var(--good);
+        border-radius: 14px; padding: 14px 18px; margin: 0.4rem 0 1rem;
+        box-shadow: 0 1px 2px rgba(17,24,39,0.04);
+    }
+    .answer-label {
+        font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--good);
+    }
+    .answer-title { font-size: 1.25rem; font-weight: 800; color: var(--ink); margin: 2px 0 4px; }
+    .answer-text { font-size: 0.9rem; color: var(--ink-2); line-height: 1.5; }
+    .learn-steps { display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin: 0.6rem 0 1rem; }
+    .learn-step {
+        background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px;
+        font-size: 0.84rem; color: var(--ink-2); line-height: 1.45;
+    }
+    .learn-step b { display:block; color: var(--ink); font-size: 0.9rem; margin-bottom: 2px; }
     </style>
 
 """
@@ -261,6 +279,30 @@ def route_tabs():
 
 def step_head(num: int, text: str) -> None:
     st.markdown(f'<div class="step-head"><span class="step-num">{num}</span>{text}</div>', unsafe_allow_html=True)
+
+
+def section_title(title: str, sub: str = "") -> None:
+    """Section heading with an optional one-line explanation underneath."""
+    st.markdown(
+        f'<div class="section-title">{title}</div>' + (f'<div class="section-sub">{sub}</div>' if sub else ""),
+        unsafe_allow_html=True,
+    )
+
+
+def answer_card(label: str, title: str, text: str) -> None:
+    """The one-sentence answer shown first in a results tab, before any table or chart."""
+    st.markdown(
+        f'<div class="answer"><div class="answer-label">{label}</div>'
+        f'<div class="answer-title">{title}</div><div class="answer-text">{text}</div></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def learn_steps(steps: list) -> None:
+    """Plain-language 'how learning works' cards: a list of (title, explanation) pairs."""
+    cards = "".join(f'<div class="learn-step"><b>{i}. {title}</b>{text}</div>'
+                    for i, (title, text) in enumerate(steps, 1))
+    st.markdown(f'<div class="learn-steps">{cards}</div>', unsafe_allow_html=True)
 
 
 def page_hero(eyebrow: str, title: str, text: str, steps: list) -> None:

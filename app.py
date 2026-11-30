@@ -24,7 +24,8 @@ import streamlit as st
 import streamlit.components.v1 as components
 from env import DeliveryEnv, TRAFFIC_MAP, WEATHER_MAP, haversine_km, load_orders
 from shared import split_orders
-from ui_shared import apply_theme, html_kpi, page_hero, sidebar_header, step_head
+from ui_shared import (answer_card, apply_theme, html_kpi, learn_steps, page_hero,
+                       sidebar_header, step_head)
 from shared import split_orders, split_orders_single_3way
 from ui_shared import apply_theme, html_kpi, page_hero, route_tabs, sidebar_header, step_head
 from evaluate import (
@@ -1499,281 +1500,308 @@ with tab_map:
 
 
 # ------------------------------------------------------------------------------
-# TAB 2: COMPARE MODELS
+# SAVED PART A DATA, shared by tabs 2 and 3 (tab 3 must not depend on tab 2's code)
+# ------------------------------------------------------------------------------
+from compare.learning_view import (catalog as demo_catalog, fastest_time_policy,
+                                   grid_svg, learning_history, load_policy, replay,
+                                   shortest_distance_policy, validation_progress)
+from compare.route_animation import animation_html
+
+PART_A_ORDER = ("Q-Learning", "DQN", "Double DQN", "Dueling DQN", "D3QN")
+record = demo_catalog()
+_summary_path = BASE_DIR / "compare" / "part_a_summary.json"
+part_a_summary = (json.loads(_summary_path.read_text(encoding="utf-8"))
+                  if _summary_path.is_file() else {})
+# Only trust the summary if it comes from the same training run as the saved checkpoints.
+same_run = bool(record) and (part_a_summary.get("source_run") == record.get("source_run")
+                             and part_a_summary.get("data_sha256") == record.get("data_sha256"))
+comparison = part_a_summary.get("comparison", []) if same_run else []
+winner = part_a_summary.get("validation_winner") if same_run else None
+by_model = {row["model"]: row for row in comparison}
+has_milestones = bool(record) and any(stage["kind"] == "milestone"
+                                      for details in record["models"].values()
+                                      for stage in details["stages"])
+
+
+@st.cache_resource(show_spinner=False)
+def demo_policy(model_name, filename, file_mtime_ns):
+    return load_policy(model_name, {"file": filename})
+
+
+def cached_demo_policy(model_name, stage):
+    path = BASE_DIR / "compare" / "checkpoints" / stage["file"]
+    return demo_policy(model_name, stage["file"], path.stat().st_mtime_ns)
+
+
+def stage_options(model_name):
+    """Saved stages in training order: before training -> milestones -> final (-> best if different)."""
+    stages = [stage for stage in record["models"][model_name]["stages"]
+              if (BASE_DIR / "compare" / "checkpoints" / stage["file"]).is_file()]
+    final = next((s for s in stages if s["kind"] == "final"), None)
+    best = next((s for s in stages if s["kind"] == "best"), None)
+    ordered = sorted((s for s in stages if s["kind"] == "milestone"), key=lambda s: s["episode"])
+    if final:
+        ordered.append(final)
+    if best and (not final or best["file"] != final["file"]):
+        ordered.append(best)
+    labels = []
+    for stage in ordered:
+        if stage["kind"] == "final":
+            labels.append(f"Final · {stage['episode']:,} episodes")
+        elif stage["kind"] == "best":
+            labels.append(f"Best validated · {stage['episode']:,} episodes")
+        else:
+            labels.append(stage["label"])
+    return ordered, labels
+
+
+# ------------------------------------------------------------------------------
+# TAB 2: COMPARE RESULTS  (answer first, then chart, then details on demand)
 # ------------------------------------------------------------------------------
 with tab_compare:
-    section("Part A single-delivery comparison",
-            "Which of the five learned models works best across the same simulated test deliveries?")
-    st.caption("These saved Part A results do not change when you choose another order in the sidebar. "
-               "The example routes below do. Times are simulated, not live-road predictions.")
-    from compare.learning_view import (catalog as demo_catalog, fastest_time_policy,
-                                       grid_svg, learning_history, load_policy, replay,
-                                       shortest_distance_policy, validation_progress)
-    from compare.route_animation import animation_html
-
-    record = demo_catalog()
-    routes = {}
-    has_milestones = False
+    section("Which AI plans the best route?",
+            "Saved results: every model drove the same simulated test deliveries. "
+            "Changing your order in the sidebar does not change these numbers.")
     if not record:
         st.info("No saved Part A checkpoints are available for the five-model comparison.")
+    elif not all(name in by_model for name in PART_A_ORDER):
+        st.info("The five-model test summary is unavailable or does not match these saved checkpoints.")
     else:
-        summary_path = BASE_DIR / "compare" / "part_a_summary.json"
-        part_a_summary = (json.loads(summary_path.read_text(encoding="utf-8"))
-                          if summary_path.is_file() else {})
-        same_run = (part_a_summary.get("source_run") == record.get("source_run")
-                    and part_a_summary.get("data_sha256") == record.get("data_sha256"))
-        comparison = part_a_summary.get("comparison", []) if same_run else []
-        winner = part_a_summary.get("validation_winner") if same_run else None
-        model_order = ("Q-Learning", "DQN", "Double DQN", "Dueling DQN", "D3QN")
+        neural = [by_model[name] for name in PART_A_ORDER[1:]]
+        q_learning = by_model["Q-Learning"]
+        low_d, high_d = min(r["delivered_pct"] for r in neural), max(r["delivered_pct"] for r in neural)
+        low_t, high_t = min(r["on_time_pct"] for r in neural), max(r["on_time_pct"] for r in neural)
+        answer_card(
+            "Answer",
+            f"🏆 {winner}" if winner else "The neural-network models",
+            f"The four neural-network models delivered {low_d:.1f}–{high_d:.1f}% of test trips and were "
+            f"within {high_t - low_t:.1f} percentage points of each other on time, so they are practically tied. "
+            f"Q-Learning delivered only {q_learning['delivered_pct']:.1f}%. "
+            + (f"{winner} was picked because it scored best on the separate validation trips." if winner else ""),
+        )
+        if winner in by_model:
+            best = by_model[winner]
+            st.markdown(
+                '<div class="kpi-grid">'
+                + html_kpi("✅", "Delivered", f"{best['delivered_pct']:.1f}%", f"{winner} · test trips", "good")
+                + html_kpi("⏱️", "On time", f"{best['on_time_pct']:.1f}%", "Compared with recorded delivery time")
+                + html_kpi("🛵", "Average delivery", f"{best['completed_trip_min']:.1f} min", "Completed trips only")
+                + html_kpi("📋", "Q-Learning delivered", f"{q_learning['delivered_pct']:.1f}%",
+                           "Table-based model, for comparison", "bad")
+                + "</div>",
+                unsafe_allow_html=True,
+            )
 
-        @st.cache_resource(show_spinner=False)
-        def demo_policy(model_name, filename, file_mtime_ns):
-            return load_policy(model_name, {"file": filename})
-
-        def cached_demo_policy(model_name, stage):
-            path = BASE_DIR / "compare" / "checkpoints" / stage["file"]
-            return demo_policy(model_name, stage["file"], path.stat().st_mtime_ns)
-
-        unavailable = []
-        for model_name, details in record["models"].items():
-            try:
-                stage = details["stages"][0]
-                routes[model_name] = replay(cached_demo_policy(model_name, stage), test_orders, primary_sim)
-            except (ImportError, FileNotFoundError, ValueError, RuntimeError) as exc:
-                unavailable.append(f"{model_name}: {exc}")
-
-        if winner:
-            st.success(f"Validation-selected model: **{winner}**")
-            st.caption("Chosen by validation delivery success, then on-time rate, then reward. "
-                       "The table below reports test performance, not the selection set.")
-        by_model = {row["model"]: row for row in comparison}
-        if all(name in by_model for name in model_order):
-            dueling, d3qn = by_model["Dueling DQN"], by_model["D3QN"]
-            st.info(f"Dueling DQN and D3QN performed almost identically on this test: "
-                    f"{dueling['delivered_pct']:.1f}% versus {d3qn['delivered_pct']:.1f}% delivered, "
-                    f"and {dueling['on_time_pct']:.1f}% versus {d3qn['on_time_pct']:.1f}% on time. "
-                    "This run does not prove Dueling DQN is always better.")
-            results = pd.DataFrame([{
-                "Model": name,
-                "Delivered (%)": by_model[name]["delivered_pct"],
-                "On time (%)": by_model[name]["on_time_pct"],
-                "Avg completed delivery (min)": by_model[name]["completed_trip_min"],
-            } for name in model_order])
-            st.markdown("**Five learned models · results across test deliveries**")
+        results = pd.DataFrame([{
+            "Model": name,
+            "Delivered (%)": by_model[name]["delivered_pct"],
+            "On time (%)": by_model[name]["on_time_pct"],
+            "Avg completed delivery (min)": by_model[name]["completed_trip_min"],
+        } for name in PART_A_ORDER])
+        st.markdown("**All five models side by side**")
+        for col, field in zip(st.columns(2, gap="medium"), ("Delivered (%)", "On time (%)")):
+            with col:
+                st.caption(field)
+                base = alt.Chart(results).encode(
+                    y=alt.Y("Model:N", sort=list(PART_A_ORDER), title=None,
+                            axis=alt.Axis(labelLimit=170, labelFontSize=11)),
+                    x=alt.X(f"{field}:Q", title=None, scale=alt.Scale(domain=[0, 120]),
+                            axis=alt.Axis(values=list(range(0, 101, 20)))),
+                    tooltip=["Model", alt.Tooltip(f"{field}:Q", format=".1f")])
+                # The chosen model is drawn in the brand colour; the others in grey.
+                bars = base.mark_bar(cornerRadiusEnd=4, size=18).encode(
+                    color=alt.condition(alt.datum.Model == (winner or ""),
+                                        alt.value("#EA580C"), alt.value("#CBD5E1")))
+                labels = base.mark_text(align="left", dx=4, fontSize=11).encode(
+                    text=alt.Text(f"{field}:Q", format=".1f"))
+                st.altair_chart((bars + labels).properties(height=200), width="stretch")
+        with st.expander("See the exact numbers"):
             st.dataframe(results.style.format({"Delivered (%)": "{:.1f}%", "On time (%)": "{:.1f}%",
                                                "Avg completed delivery (min)": "{:.1f}"}),
                          hide_index=True, width="stretch")
-            st.caption("On time compares simulated minutes with each order's recorded duration as a benchmark "
-                       "proxy; it is not a real-road SLA or the separate 45-minute app target. "
-                       "Average delivery time includes completed trips only, so read it with delivered %.")
-            for col, field, color in zip(st.columns(2, gap="medium"),
-                                         ("Delivered (%)", "On time (%)"), ("#2563eb", "#ea580c")):
-                with col:
-                    st.markdown(f"**{field}**")
-                    base = alt.Chart(results).encode(
-                        y=alt.Y("Model:N", sort=list(model_order), title=None,
-                                axis=alt.Axis(labelLimit=170, labelFontSize=11)),
-                        x=alt.X(f"{field}:Q", title=None, scale=alt.Scale(domain=[0, 108])),
-                        tooltip=["Model", alt.Tooltip(f"{field}:Q", format=".1f")])
-                    bars = base.mark_bar(color=color, cornerRadiusEnd=4, size=18)
-                    labels = base.mark_text(align="left", dx=4, fontSize=11).encode(
-                        text=alt.Text(f"{field}:Q", format=".1f"))
-                    st.altair_chart((bars + labels).properties(height=210), width="stretch")
-            st.caption("Average completed-delivery time is in the table above; lower is better among models that finish.")
-        else:
-            st.info("The five-model test summary is unavailable or does not match these saved checkpoints.")
+            st.caption("**Delivered:** reached the customer within 60 moves. **On time:** simulated minutes "
+                       "compared with the order's recorded delivery time (a benchmark, not a real-road "
+                       "promise). **Average delivery:** completed trips only, so read it with Delivered.")
 
-        with st.expander("See one example delivery", expanded=False):
-            st.caption("All five routes use the same selected restaurant, customer, traffic, weather, jam cells "
-                       "and 60-move simulator. This one example does not determine the overall winner. "
-                       "Red cells slow the rider; they are not walls.")
-            st.markdown("**Five learned models · best validated checkpoint for each**")
+        # ---- The same five models on the order chosen in the sidebar ----
+        section("Try all five on your order",
+                "Same restaurant, customer, traffic and jam cells for every model. "
+                "One trip does not decide the winner; the results above do.")
+        with st.expander("Show the five routes", expanded=False):
+            routes, unavailable = {}, []
+            for model_name in PART_A_ORDER:
+                if model_name not in record["models"]:
+                    continue
+                try:
+                    stage = record["models"][model_name]["stages"][0]  # best validated checkpoint
+                    routes[model_name] = replay(cached_demo_policy(model_name, stage), test_orders, primary_sim)
+                except (ImportError, FileNotFoundError, ValueError, RuntimeError) as exc:
+                    unavailable.append(f"{model_name}: {exc}")
             if unavailable:
                 st.info("Unavailable here: " + "; ".join(unavailable))
-            if routes:
-                ordered_routes = [name for name in
-                                  ("Q-Learning", "DQN", "Double DQN", "Dueling DQN", "D3QN")
-                                  if name in routes]
-                cards = st.columns(min(3, len(ordered_routes)), gap="small")
-                for index, model_name in enumerate(ordered_routes):
-                    route = routes[model_name]
-                    details = record["models"][model_name]
-                    stage = details["stages"][0]
-                    status = "Delivered" if route["delivered"] else "Not delivered"
-                    is_winner = model_name == winner
-                    with cards[index % len(cards)]:
-                        st.markdown(
-                            f'<div style="border:2px solid {"#16a34a" if is_winner else "#e2e8f0"};border-radius:10px;'
-                            'padding:10px;margin-bottom:10px;min-height:400px">'
-                            f'<div style="font-weight:700;font-size:14px;min-height:38px">'
-                            f'{model_name}{" · 🏆 validation winner" if is_winner else ""}</div>'
-                            + grid_svg(route)
-                            + '<div style="font-size:12px;line-height:1.65;margin-top:8px">'
-                            f'<b>Best checkpoint:</b> after {stage["episode"]:,} completed episodes · seed {stage["training_seed"]}<br>'
-                            f'<b>Total training:</b> {details["total_completed_episodes"]:,} completed episodes · '
-                            f'{record["train_steps"]:,} steps<br>'
-                            f'<b>Route:</b> {route["steps"]} steps · minimum {route["min_steps"]}<br>'
-                            f'<b>Time:</b> {route["minutes"]:.1f} simulated min · <b>reward:</b> {route["reward"]:.1f}<br>'
-                            f'<b>Status:</b> {status} · <b>step efficiency:</b> {route["efficiency_pct"]:.1f}%'
-                            '</div></div>', unsafe_allow_html=True)
-                has_milestones = any(stage["kind"] == "milestone"
-                                     for details in record["models"].values()
-                                     for stage in details["stages"])
-                st.caption(
-                    "Best means highest validation delivery rate, then on-time rate, then reward "
-                    "among saved checkpoints. "
-                    + ("This run contains separately evaluated episode milestones. "
-                       if has_milestones else
-                       "This run saved final weights only, so best and final currently use the same file. ")
-                    + "Rewards here share one environment and scale. Step efficiency is minimum "
-                    "steps divided by actual steps for completed routes; it does not measure speed. "
-                    "The Data & experiments study summarizes final checkpoints across five seeds."
-                )
-
-            st.markdown("**Reference routes · not trained AI models**")
-            shortest = replay(shortest_distance_policy, test_orders, primary_sim)
-            fastest = replay(fastest_time_policy, test_orders, primary_sim)
-            st.caption(
-                f"Benchmarks on this grid: minimum distance = {shortest['min_steps']} steps "
-                f"({shortest['minutes']:.1f} min on the direct route); fastest simulated time "
-                f"with full jam-map knowledge = {fastest['minutes']:.1f} min "
-                f"in {fastest['steps']} steps. A fastest-time route may take more steps."
-            )
-            if st.toggle("Show Greedy and Dijkstra reference routes", value=False, key="show_ai_benchmarks"):
-                baseline_cols = st.columns(2)
-                for col, label, route in zip(
-                    baseline_cols,
-                    ("Greedy / minimum distance", "Dijkstra / fastest time (full map)"),
+            cards = st.columns(min(3, max(1, len(routes))), gap="small")
+            for index, (model_name, route) in enumerate(routes.items()):
+                is_winner = model_name == winner
+                status = "✅ Delivered" if route["delivered"] else "❌ Not delivered"
+                with cards[index % len(cards)]:
+                    st.markdown(
+                        f'<div style="border:2px solid {"#16a34a" if is_winner else "#e2e8f0"};border-radius:10px;'
+                        'padding:10px;margin-bottom:10px">'
+                        f'<div style="font-weight:700;font-size:14px;margin-bottom:4px">'
+                        f'{model_name}{" · 🏆" if is_winner else ""}</div>'
+                        + grid_svg(route)
+                        + '<div style="font-size:12px;line-height:1.6;margin-top:8px">'
+                        f'{status}<br>{route["steps"]} moves (shortest possible: {route["min_steps"]})<br>'
+                        f'{route["minutes"]:.1f} simulated minutes</div></div>',
+                        unsafe_allow_html=True)
+            st.caption("Red cells are traffic jams: they slow the rider down but are not walls.")
+            if st.toggle("Also show the two non-AI reference routes", value=False, key="show_ai_benchmarks"):
+                shortest = replay(shortest_distance_policy, test_orders, primary_sim)
+                fastest = replay(fastest_time_policy, test_orders, primary_sim)
+                for col, title, route in zip(
+                    st.columns(2),
+                    ("Greedy · shortest distance", "Dijkstra · fastest time (sees the whole map)"),
                     (shortest, fastest),
                 ):
                     with col:
                         st.markdown(
                             '<div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px">'
-                            f'<div style="font-weight:700;font-size:14px;min-height:38px">{label}</div>'
+                            f'<div style="font-weight:700;font-size:14px;margin-bottom:4px">{title}</div>'
                             + grid_svg(route)
-                            + f'<div style="font-size:12px;margin-top:8px">{route["steps"]} steps · '
+                            + f'<div style="font-size:12px;margin-top:8px">{route["steps"]} moves · '
                               f'{route["minutes"]:.1f} simulated min</div></div>',
                             unsafe_allow_html=True,
                         )
 
-
-
-        st.markdown("**Can we trust this result?**")
-        if comparison:
+        # ---- Trust and limitations, kept together and closed by default ----
+        with st.expander("How reliable is this result?"):
             seeds = len(part_a_summary.get("seeds", []))
             trips = int(part_a_summary.get("eval_episodes", 0))
             steps = int(part_a_summary.get("train_steps", 0))
-            st.write(f"Each model was trained with {seeds} seeds and {steps:,} steps per seed, "
-                     f"then tested on {trips} deliveries per seed under the same protocol. "
-                     "The test uses a different simulated traffic-jam map from training.")
-            neural = [by_model[name]["delivered_pct"] for name in model_order[1:] if name in by_model]
-            if neural and "Q-Learning" in by_model:
-                st.caption(f"On that unseen jam map, the DQN-family models delivered "
-                           f"{min(neural):.1f}–{max(neural):.1f}% of test trips; "
-                           f"Q-Learning delivered {by_model['Q-Learning']['delivered_pct']:.1f}%. "
-                           "This measures the simulator, not real traffic.")
-        with st.expander("Evaluation details and limitations"):
-            st.markdown("- The official Part A study uses a 64/16/20 train/validation/test order split. "
-                        "Validation chooses checkpoints; test reports performance.\n"
-                        "- All five models get the same training-step budget and test scenarios. "
-                        "Q-Learning uses a table; the other four use neural networks.\n"
-                        "- The on-time percentage is a benchmark proxy using recorded order duration, "
-                        "not real-world delivery-time accuracy.\n"
-                        "- The team had inspected this historical test split before, so it is not a pristine "
-                        "unseen dataset. The traffic-jam map is different from training.")
+            st.markdown(
+                f"- Each model was trained {seeds} times (different random seeds) for {steps:,} steps, then "
+                f"tested on {trips} deliveries per run under the same rules.\n"
+                "- The winner is picked on **validation** trips; the numbers above come from separate "
+                "**test** trips, so the pick is not graded on the data used to choose it.\n"
+                "- The test uses a different traffic-jam map from training, so it checks that the models "
+                "generalise rather than memorise one map.\n"
+                "- Data split: 64% training, 16% validation, 20% test orders. All five models get the same "
+                "training budget. Q-Learning uses a table; the other four use neural networks.\n"
+                "- Limits: times are simulated, not real roads. The team had looked at this test split "
+                "before, so it is not a completely untouched dataset.")
         st.page_link("pages/3_Data_and_Experiments.py",
                      label="See data preparation, difficult cases and detailed Part A results", icon="🔬")
 
+# ------------------------------------------------------------------------------
+# TAB 3: HOW THE AI LEARNS  (concept -> watch it -> progress charts -> details)
+# ------------------------------------------------------------------------------
 with tab_learning:
-    section("How the AI learns", "Replay real saved checkpoints and see how training changed performance.")
-    if not record or not routes:
+    section("How the AI learns",
+            "Watch a model drive your current order at different points in its training.")
+    learn_steps([
+        ("Explore", "Before training, the rider picks mostly random moves, so routes wander."),
+        ("Get feedback", "Every move costs time, jams and walls cost extra, and reaching the customer earns a reward."),
+        ("Improve", "After thousands of practice deliveries, it prefers the moves that paid off."),
+    ])
+    if not record:
         st.info("No saved learning checkpoints are available for this demo.")
     else:
-        st.markdown("**Learning demo · replay a real checkpoint**")
-        chosen_model = st.selectbox("Algorithm", list(routes), key="learning_algorithm")
-        stages = [stage for stage in record["models"][chosen_model]["stages"]
-                  if (BASE_DIR / "compare" / "checkpoints" / stage["file"]).is_file()]
-        stages.sort(key=lambda stage: (0 if stage["kind"] == "milestone" else
-                                       1 if stage["kind"] == "best" else 2,
-                                       stage["episode"]))
-        chosen_stage = st.selectbox(
-            "Available training stage", stages, key=f"learning_stage_{chosen_model}",
-            format_func=lambda stage: f'{stage["label"]} ({stage["episode"]:,} completed episodes)',
-        )
-        if chosen_stage:
-            selected_policy = cached_demo_policy(chosen_model, chosen_stage)
-            selected_route = replay(selected_policy, test_orders, primary_sim)
-            components.html(animation_html(chosen_model, chosen_stage, selected_route),
-                            height=480, scrolling=True)
-        st.caption(
-            "Only genuine saved stages are selectable. SARSA is not offered because this "
-            "project has no SARSA model or checkpoint. "
-            + ("The earlier 0/50/100/150/200/300-episode weights were not saved in this "
-               "run; an instrumented training run is needed."
-               if not has_milestones else
-               "Checkpoint evaluations show whether more episodes helped on validation trips.")
-        )
+        # Offer only models whose saved weights load here (the neural models need PyTorch).
+        model_names, unavailable = [], []
+        for name in PART_A_ORDER:
+            if name not in record["models"]:
+                continue
+            try:
+                cached_demo_policy(name, record["models"][name]["stages"][0])
+                model_names.append(name)
+            except ImportError:
+                unavailable.append(name)  # PyTorch missing: say so once, in plain words
+            except (FileNotFoundError, ValueError, RuntimeError) as exc:
+                st.caption(f"{name} could not be loaded: {exc}")
+        if unavailable:
+            st.caption(f"{', '.join(unavailable)} need PyTorch, which is missing or blocked on this computer, "
+                       "so only the other models can be replayed here.")
+        if not model_names:
+            st.info("No saved model could be loaded here, so the learning replay is unavailable.")
+            st.stop()
+        col_model, col_stage = st.columns([1, 2], gap="medium")
+        with col_model:
+            chosen_model = st.selectbox("Model", model_names, key="learning_algorithm",
+                                        index=model_names.index(winner) if winner in model_names else 0)
+        stages, stage_labels = stage_options(chosen_model)
+        if not stages:
+            st.info("No saved checkpoint files were found for this model.")
+        else:
+            with col_stage:
+                chosen_label = st.select_slider("Training stage", options=stage_labels,
+                                                value=stage_labels[-1], key=f"learning_stage_{chosen_model}")
+            chosen_stage = stages[stage_labels.index(chosen_label)]
+            try:
+                selected_route = replay(cached_demo_policy(chosen_model, chosen_stage), test_orders, primary_sim)
+                components.html(animation_html(chosen_model, chosen_stage, selected_route),
+                                height=480, scrolling=True)
+            except (ImportError, FileNotFoundError, ValueError, RuntimeError) as exc:
+                st.warning(f"This training stage could not be replayed: {exc}")
 
-        best_episode = record["models"][chosen_model]["stages"][0]["episode"]
+        details = record["models"][chosen_model]
+        best_episode = next((s["episode"] for s in details["stages"] if s["kind"] == "best"),
+                            details["stages"][0]["episode"])
         history = learning_history()
-        history = history[(history["model"] == chosen_model) &
-                          (history["training_seed"] ==
-                           record["models"][chosen_model]["selected_seed"])]
         if not history.empty:
-            st.markdown("**Recorded training progress**")
-            st.caption(
-                "Recent averages over up to 100 training deliveries; these are not validation "
-                "results. More episodes do not guarantee a better route, so checkpoint "
-                "selection uses validation trips instead."
-            )
+            history = history[(history["model"] == chosen_model) &
+                              (history["training_seed"] == details["selected_seed"])]
+        if not history.empty:
+            st.markdown("**Training progress**")
+            st.caption("Rolling averages over recent practice deliveries. "
+                       "The orange line marks the checkpoint used in the comparison.")
             marker = alt.Chart(pd.DataFrame({"episodes": [best_episode]})).mark_rule(
                 color="#ea580c", strokeDash=[4, 3]).encode(x="episodes:Q")
             ch_reward, ch_success = st.columns(2)
             with ch_reward:
                 reward_plot = alt.Chart(history).mark_line(color="#2563eb").encode(
-                    x=alt.X("episodes:Q", title="Completed training episodes"),
-                    y=alt.Y("mean_recent_reward:Q", title="Recent average reward"))
+                    x=alt.X("episodes:Q", title="Practice deliveries (episodes)"),
+                    y=alt.Y("mean_recent_reward:Q", title="Average reward"))
                 st.altair_chart(reward_plot + marker, width="stretch")
             with ch_success:
                 success_plot = alt.Chart(history).mark_line(color="#15803d").encode(
-                    x=alt.X("episodes:Q", title="Completed training episodes"),
-                    y=alt.Y("recent_success:Q", title="Recent delivery success", axis=alt.Axis(format="%")))
+                    x=alt.X("episodes:Q", title="Practice deliveries (episodes)"),
+                    y=alt.Y("recent_success:Q", title="Delivery success", axis=alt.Axis(format="%")))
                 st.altair_chart(success_plot + marker, width="stretch")
+
         measured = validation_progress()
-        measured = measured[(measured["model"] == chosen_model) &
-                            (measured["training_seed"] ==
-                             record["models"][chosen_model]["selected_seed"])].sort_values("episode")
-        validation = record["models"][chosen_model]["validation"]
-        st.caption(
-            f"Final-checkpoint validation: {validation['delivered']:.1%} delivered · "
-            f"{validation['elapsed_min']:.1f} average simulated minutes · "
-            f"{validation['steps']:.1f} average steps. "
-            + ("The orange line marks the selected best checkpoint episode."
-               if len(measured) > 1 else
-               "Earlier validation time and steps were not recorded in this run; "
-               "the orange line marks the final checkpoint episode.")
-        )
+        if not measured.empty:
+            measured = measured[(measured["model"] == chosen_model) &
+                                (measured["training_seed"] == details["selected_seed"])].sort_values("episode")
         if len(measured) > 1:
-            st.markdown("**Validation at saved checkpoints**")
-            st.caption(
-                "Each point uses the same validation deliveries. Orange marks the selected "
-                "best checkpoint. Delivery time includes successful trips only, so read it "
-                "together with the success-rate graph."
-            )
-            best_line = alt.Chart(pd.DataFrame({"episode": [best_episode]})).mark_rule(
-                color="#ea580c", strokeDash=[4, 3]).encode(x="episode:Q")
-            metric_specs = (
-                ("reward", "Average reward", "#2563eb"),
-                ("delivered", "Delivery success", "#15803d"),
-                ("delivery_min", "Completed-delivery time (min)", "#7c3aed"),
-                ("steps", "Average steps", "#d97706"),
-            )
-            for left, right in ((0, 1), (2, 3)):
-                pair = st.columns(2)
-                for col, index in zip(pair, (left, right)):
-                    field, title, color = metric_specs[index]
-                    with col:
-                        line = alt.Chart(measured).mark_line(point=True, color=color).encode(
-                            x=alt.X("episode:Q", title="Completed training episodes"),
-                            y=alt.Y(f"{field}:Q", title=title))
-                        st.altair_chart(line + best_line, width="stretch")
+            with st.expander("Validation score at each saved stage"):
+                st.caption("Each point replays the same validation deliveries. Delivery time counts "
+                           "successful trips only, so read it together with delivery success.")
+                best_line = alt.Chart(pd.DataFrame({"episode": [best_episode]})).mark_rule(
+                    color="#ea580c", strokeDash=[4, 3]).encode(x="episode:Q")
+                metric_specs = (
+                    ("reward", "Average reward", "#2563eb"),
+                    ("delivered", "Delivery success", "#15803d"),
+                    ("delivery_min", "Completed-delivery time (min)", "#7c3aed"),
+                    ("steps", "Average moves", "#d97706"),
+                )
+                for pair in (metric_specs[:2], metric_specs[2:]):
+                    for col, (field, title, color) in zip(st.columns(2), pair):
+                        with col:
+                            line = alt.Chart(measured).mark_line(point=True, color=color).encode(
+                                x=alt.X("episode:Q", title="Practice deliveries (episodes)"),
+                                y=alt.Y(f"{field}:Q", title=title))
+                            st.altair_chart(line + best_line, width="stretch")
+
+        with st.expander("About these checkpoints"):
+            validation = details["validation"]
+            st.markdown(
+                f"- **Final validation result for {chosen_model}:** {validation['delivered']:.1%} delivered, "
+                f"{validation['elapsed_min']:.1f} simulated minutes and {validation['steps']:.1f} moves on average.\n"
+                "- The checkpoint used in the comparison is the one with the best validation delivery rate, "
+                "then on-time rate, then reward.\n"
+                "- Training curves come from practice deliveries; validation uses separate trips. More practice "
+                "does not always mean a better route, which is why validation picks the checkpoint.\n"
+                + ("- Only real saved stages can be replayed. "
+                   if has_milestones else
+                   "- This run saved final weights only, so earlier stages cannot be replayed. ")
+                + "SARSA is not offered because this project has no SARSA model or checkpoint.")

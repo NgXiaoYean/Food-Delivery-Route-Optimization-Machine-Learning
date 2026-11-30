@@ -22,7 +22,8 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from ui_shared import apply_theme, html_kpi, page_hero, sidebar_header, step_head
+from ui_shared import (answer_card, apply_theme, html_kpi, learn_steps, page_hero,
+                       section_title, sidebar_header, step_head)
 from env_multi import MultiDeliveryEnv
 from pages.multi_pickup_demo import plan_pickup_route
 from pages.multi_trip_setup import prepare_trip
@@ -584,72 +585,185 @@ with tab_trip:
                           "saved test averages below do not include pickups."
                           if ref["pickup"] and ref["pickup"]["steps"] else ""))
 
-with tab_results:
-    comparison_path = RESULT_DIR / "ladder_default_runs.csv"
-    st.subheader("Several-delivery comparison")
-    st.caption("The results below are saved experiments; changing the trip in the sidebar changes only "
-               "the optional example routes. The AI models plan customer deliveries after pickup.")
-    st.markdown("**Four DQN-family models · equal settings**")
-    st.caption("This four-way study uses **validation**, not test, trips. It helps choose an architecture; "
-               "the tuned single-model and voting-team studies below are separate Part B experiments.")
-    if comparison_path.exists():
-        comparison = pd.read_csv(comparison_path)
-        comparison = comparison[comparison["variant"].isin(PART_A_MODELS)]
-        if not comparison.empty:
-            metrics = (comparison.groupby("variant").agg(
-                Seeds=("seed", "nunique"), Delivered=("success_rate", "mean"),
-                On_time=("on_time_order_rate", "mean"),
-                Time_min=("avg_trip_time_min", "mean"), Steps=("avg_steps", "mean"),
-            ).reindex(PART_A_MODELS).dropna(how="all"))
-            if validation_leader:
-                st.success(f"Validation-selected model: **{validation_leader}**")
-            if {"Dueling DQN", "D3QN"} <= set(metrics.dropna(how="all").index):
-                duel, d3qn = metrics.loc["Dueling DQN"], metrics.loc["D3QN"]
-                st.info(f"Dueling DQN and D3QN were very close on these validation trips: "
-                        f"{duel['Delivered'] * 100:.1f}% versus {d3qn['Delivered'] * 100:.1f}% "
-                        f"of trips completed, and {duel['On_time'] * 100:.1f}% versus "
-                        f"{d3qn['On_time'] * 100:.1f}% of orders on time. "
-                        "This does not prove one architecture is always better.")
-            table = pd.DataFrame({
-                "Model": metrics.index,
-                "Trips completed (%)": metrics["Delivered"].to_numpy() * 100,
-                "Orders on time (%)": metrics["On_time"].to_numpy() * 100,
-                "Avg completed trip (min)": metrics["Time_min"].to_numpy(),
-                "Avg delivery steps": metrics["Steps"].to_numpy(),
-            })
-            st.dataframe(table.style.format({
-                "Trips completed (%)": "{:.1f}%", "Orders on time (%)": "{:.1f}%",
-                "Avg completed trip (min)": "{:.1f}", "Avg delivery steps": "{:.1f}",
-            }), hide_index=True, width="stretch")
-            st.caption("Trips completed means every customer was reached before the move limit. "
-                       "Orders on time counts individual customers against their simulated targets, "
-                       "using recorded delivery duration as a proxy. Trip time includes completed trips only; "
-                       "steps are delivery moves after pickup.")
-            for col, field, color in zip(st.columns(2, gap="medium"),
-                                         ("Trips completed (%)", "Orders on time (%)"),
-                                         ("#2563eb", "#ea580c")):
-                with col:
-                    st.markdown(f"**{field}**")
-                    base = alt.Chart(table).encode(
-                        y=alt.Y("Model:N", sort=list(PART_A_MODELS), title=None,
-                                axis=alt.Axis(labelLimit=145, labelFontSize=11)),
-                        x=alt.X(f"{field}:Q", title=None, scale=alt.Scale(domain=[0, 108])),
-                        tooltip=["Model", alt.Tooltip(f"{field}:Q", format=".1f")],
-                    )
-                    bars = base.mark_bar(color=color, cornerRadiusEnd=4, size=18)
-                    labels = base.mark_text(align="left", dx=4, fontSize=11).encode(
-                        text=alt.Text(f"{field}:Q", format=".1f"))
-                    st.altair_chart((bars + labels).properties(height=185), width="stretch")
-            st.caption("Average completed-trip time is in the table; read it alongside trip completion rate.")
-        else:
-            st.info("No saved results for the four-model validation comparison were found.")
-    else:
-        st.info("The four-model validation results have not been saved yet.")
+PCT_FORMAT = {"Trips completed (%)": "{:.1f}%", "Orders on time (%)": "{:.1f}%",
+              "Avg completed trip (min)": "{:.1f}", "Avg delivery steps": "{:.1f}"}
+SITUATION_NAMES = {"normal test": "Normal trip", "new order mid-trip": "New order mid-trip",
+                   "unseen hotspot map": "Unfamiliar traffic map"}
+RESULT_STEPS = ("1 · Pick a design", "2 · Tune", "3 · Voting team")
 
-    with st.expander("See one example delivery", expanded=False):
-        st.caption("Every route here uses the same selected customers, restaurants, traffic, weather "
-                   "and random seed. One example trip does not decide the overall winner. "
-                   "These routes may differ from the saved validation study above.")
+
+def show_design_step():
+    """Step 1 (Part A): four DQN-family models with equal settings, compared on validation trips."""
+    st.caption("Four DQN-family designs were trained with the same settings and compared on the same "
+               "**validation** trips. This step only chooses which designs are worth tuning.")
+    comparison_path = RESULT_DIR / "ladder_default_runs.csv"
+    if not comparison_path.exists():
+        st.info("The four-model validation results have not been saved yet.")
+        return
+    comparison = pd.read_csv(comparison_path)
+    comparison = comparison[comparison["variant"].isin(PART_A_MODELS)]
+    if comparison.empty:
+        st.info("No saved results for the four-model validation comparison were found.")
+        return
+    metrics = (comparison.groupby("variant").agg(
+        Seeds=("seed", "nunique"), Delivered=("success_rate", "mean"),
+        On_time=("on_time_order_rate", "mean"),
+        Time_min=("avg_trip_time_min", "mean"), Steps=("avg_steps", "mean"),
+    ).reindex(PART_A_MODELS).dropna(how="all"))
+    if validation_leader:
+        note = f"Most promising design on validation: **{validation_leader}**."
+        if {"Dueling DQN", "D3QN"} <= set(metrics.index):
+            duel, d3qn = metrics.loc["Dueling DQN"], metrics.loc["D3QN"]
+            note += (f" Dueling DQN and D3QN were very close ({duel['On_time'] * 100:.1f}% vs "
+                     f"{d3qn['On_time'] * 100:.1f}% of orders on time), so both go on to step 2.")
+        st.success(note)
+    table = pd.DataFrame({
+        "Model": metrics.index,
+        "Trips completed (%)": metrics["Delivered"].to_numpy() * 100,
+        "Orders on time (%)": metrics["On_time"].to_numpy() * 100,
+        "Avg completed trip (min)": metrics["Time_min"].to_numpy(),
+        "Avg delivery steps": metrics["Steps"].to_numpy(),
+    })
+    for col, field in zip(st.columns(2, gap="medium"), ("Trips completed (%)", "Orders on time (%)")):
+        with col:
+            st.caption(field)
+            base = alt.Chart(table).encode(
+                y=alt.Y("Model:N", sort=list(PART_A_MODELS), title=None,
+                        axis=alt.Axis(labelLimit=145, labelFontSize=11)),
+                x=alt.X(f"{field}:Q", title=None, scale=alt.Scale(domain=[0, 120]),
+                        axis=alt.Axis(values=list(range(0, 101, 20)))),
+                tooltip=["Model", alt.Tooltip(f"{field}:Q", format=".1f")],
+            )
+            # The validation leader is drawn in the brand colour; the others in grey.
+            bars = base.mark_bar(cornerRadiusEnd=4, size=18).encode(
+                color=alt.condition(alt.datum.Model == (validation_leader or ""),
+                                    alt.value("#EA580C"), alt.value("#CBD5E1")))
+            labels = base.mark_text(align="left", dx=4, fontSize=11).encode(
+                text=alt.Text(f"{field}:Q", format=".1f"))
+            st.altair_chart((bars + labels).properties(height=185), width="stretch")
+    with st.expander("See the exact numbers"):
+        st.dataframe(table.style.format(PCT_FORMAT), hide_index=True, width="stretch")
+        st.caption("**Trips completed:** every customer reached before the move limit. **Orders on time:** "
+                   "each customer compared with a simulated target based on recorded delivery duration. "
+                   "Trip time counts completed trips only; steps are delivery moves after pickup.")
+
+
+def show_tuning_step():
+    """Step 2 (Part B): tuned Dueling DQN versus tuned D3QN on the same held-out test trips."""
+    st.caption("The two closest designs from step 1 were tuned and then tested on the same held-out "
+               "**test** trips in three situations (5 training seeds, 500 trips each).")
+    tuned_path = RESULT_DIR / "dueling_part_b" / "part_b_single_model_comparison.csv"
+    if not tuned_path.exists():
+        st.info("No saved tuned Dueling-versus-D3QN test comparison was found.")
+        return
+    tuned_models = ("Dueling DQN (tuned)", "D3QN (tuned)")
+    situations = tuple(SITUATION_NAMES)
+    tuned = pd.read_csv(tuned_path)
+    tuned = tuned[tuned["model"].isin(tuned_models) & tuned["scenario"].isin(situations)].copy()
+    if not all(set(tuned_models) <= set(tuned.loc[tuned["scenario"] == s, "model"]) for s in situations):
+        st.info("The saved tuned comparison is incomplete for one or more situations.")
+        return
+    by_model = tuned.set_index(["scenario", "model"])
+    gains = [(by_model.loc[(s, "D3QN (tuned)"), "on_time_order_rate"]
+              - by_model.loc[(s, "Dueling DQN (tuned)"), "on_time_order_rate"]) * 100 for s in situations]
+    st.success("Tuned **D3QN** got slightly more orders on time than tuned Dueling DQN in all three "
+               f"situations (+{gains[0]:.1f}, +{gains[1]:.1f} and +{gains[2]:.1f} percentage points), "
+               "so D3QN goes on to step 3. The gaps are small.")
+    chart = tuned[["scenario", "model", "on_time_order_rate"]].copy()
+    chart["Situation"] = chart["scenario"].map(SITUATION_NAMES)
+    chart["Orders on time (%)"] = chart["on_time_order_rate"] * 100
+    st.altair_chart(alt.Chart(chart).mark_bar(cornerRadiusEnd=3).encode(
+        y=alt.Y("model:N", title=None, sort=list(tuned_models), axis=alt.Axis(labelLimit=220)),
+        x=alt.X("Orders on time (%):Q", title="Orders on time (%)"),
+        color=alt.Color("model:N", title=None, sort=list(tuned_models),
+                        scale=alt.Scale(range=["#CBD5E1", "#EA580C"]), legend=None),
+        row=alt.Row("Situation:N", title=None, sort=[SITUATION_NAMES[s] for s in situations],
+                    header=alt.Header(labelAngle=0, labelAlign="left")),
+        tooltip=["Situation", "model", alt.Tooltip("Orders on time (%):Q", format=".1f")],
+    ).properties(height=48), width="stretch")
+    with st.expander("See the exact numbers"):
+        table = tuned[["scenario", "model", "success_rate", "on_time_order_rate", "avg_trip_time_min"]].copy()
+        table.columns = ["Situation", "Model", "Trips completed (%)", "Orders on time (%)",
+                         "Avg completed trip (min)"]
+        table["Situation"] = table["Situation"].map(SITUATION_NAMES)
+        table["Trips completed (%)"] *= 100
+        table["Orders on time (%)"] *= 100
+        st.dataframe(table.style.format(PCT_FORMAT), hide_index=True, width="stretch")
+
+
+def show_team_step(team):
+    """Step 3 (Part B ensemble): five tuned D3QN models vote on every move."""
+    st.caption("Five tuned D3QN models vote on every move. Tested on 2,000 trips in each situation, "
+               "next to two non-AI references. All trips start after pickup.")
+    if team is None:
+        st.info("No saved tuned D3QN test summary was found.")
+        return
+    keep = {"D3QN ensemble": "AI: D3QN voting team",
+            "Greedy": "Nearest customer first (Greedy)",
+            "Planner": "Perfect-knowledge planner (Dijkstra)"}
+    chart = team[team["model"].isin(keep)].copy()
+    chart["Planner"] = chart["model"].map(keep)
+    chart["Situation"] = chart["scenario"].map(SITUATION_NAMES)
+    chart["Orders on time (%)"] = chart["on_time_order_rate"] * 100
+    order = list(keep.values())
+    st.altair_chart(alt.Chart(chart).mark_bar(cornerRadiusEnd=3).encode(
+        y=alt.Y("Planner:N", title=None, sort=order, axis=alt.Axis(labelLimit=260)),
+        x=alt.X("Orders on time (%):Q", title="Orders on time (%)"),
+        color=alt.Color("Planner:N", sort=order, legend=None,
+                        scale=alt.Scale(range=["#EA580C", "#CBD5E1", "#64748B"])),
+        row=alt.Row("Situation:N", title=None, sort=list(SITUATION_NAMES.values()),
+                    header=alt.Header(labelAngle=0, labelAlign="left")),
+        tooltip=["Situation", "Planner", alt.Tooltip("Orders on time (%):Q", format=".1f")],
+    ).properties(height=66), width="stretch")
+    st.caption("The perfect-knowledge planner sees the whole traffic map in advance, so it is a best-case "
+               "reference. The AI rider only sees nearby traffic.")
+    with st.expander("See the exact numbers"):
+        table = chart[["Situation", "Planner", "success_rate", "Orders on time (%)", "avg_trip_time_min"]].copy()
+        table.columns = ["Situation", "Planner", "Trips completed (%)", "Orders on time (%)",
+                         "Avg completed trip (min)"]
+        table["Trips completed (%)"] *= 100
+        st.dataframe(table.style.format(PCT_FORMAT), hide_index=True, width="stretch")
+
+
+# ------------------------------------------------------------------------------
+# TAB 2: COMPARE RESULTS  (answer first, then one experiment at a time)
+# ------------------------------------------------------------------------------
+with tab_results:
+    section_title("Which AI plans several deliveries best?",
+                  "Saved experiments. Changing the trip on the left only changes the example routes below.")
+    team_path = RESULT_DIR / "2000trips_ensemble_summary.csv"
+    team = pd.read_csv(team_path) if team_path.exists() else None
+    normal = team[team["scenario"] == "normal test"].set_index("model") if team is not None else None
+    if normal is not None and {"D3QN ensemble", "Greedy", "Planner"} <= set(normal.index):
+        ai, greedy, planner = (normal.loc[name] for name in ("D3QN ensemble", "Greedy", "Planner"))
+        answer_card(
+            "Answer",
+            "🏆 Tuned D3QN voting team",
+            f"Five tuned D3QN models voting together completed {ai['success_rate'] * 100:.0f}% of normal "
+            f"test trips and got {ai['on_time_order_rate'] * 100:.1f}% of orders on time. That beats "
+            f"nearest-customer-first ({greedy['on_time_order_rate'] * 100:.1f}%) and comes close to the "
+            f"perfect-knowledge planner that sees the whole map ({planner['on_time_order_rate'] * 100:.1f}%). "
+            "It was reached in three steps:",
+        )
+    learn_steps([
+        ("Pick a design", "Four DQN-family models with equal settings; validation shows which are worth tuning."),
+        ("Tune", "The two closest designs get tuned settings and are tested on held-out trips."),
+        ("Voting team", "Five tuned D3QN models vote on every move for a steadier result."),
+    ])
+    step = st.segmented_control("Show the evidence for", RESULT_STEPS, default=RESULT_STEPS[0],
+                                key="multi_results_step") or RESULT_STEPS[0]
+    if step == RESULT_STEPS[0]:
+        show_design_step()
+    elif step == RESULT_STEPS[1]:
+        show_tuning_step()
+    else:
+        show_team_step(team)
+
+    # ---- The four designs on the trip chosen in the sidebar ----
+    section_title("Try the models on your trip",
+                  "Same customers, restaurants, traffic and weather for every model. "
+                  "One trip does not decide the winner; the results above do.")
+    with st.expander("Show the example routes", expanded=False):
         available_models = [name for name in PART_A_MODELS if name in policies]
         if available_models:
             example_runs = {}
@@ -675,10 +789,7 @@ with tab_results:
                                    f"{result['info'].get('steps', 0)} delivery steps")
         else:
             st.info("No saved DQN-family models are available for an example route.")
-        st.markdown("**Reference routes · not trained AI models**")
-        st.caption("Nearest customer first is a Greedy rule. The perfect-knowledge planner uses "
-                   "full-map Dijkstra search and checks customer order. Neither is a fifth AI model.")
-        if st.toggle("Show Greedy and Dijkstra reference routes", value=False):
+        if st.toggle("Also show the two non-AI reference routes", value=False):
             reference_cols = st.columns(2)
             for index, name in enumerate(REFERENCE_METHODS):
                 if name not in policies:
@@ -693,122 +804,48 @@ with tab_results:
                         st.caption(f"{result['info'].get('n_delivered', len(result['events']))}/"
                                    f"{len(result['dests'])} delivered · "
                                    f"{result['info'].get('elapsed_min', 0):.1f} min")
+            st.caption("Nearest customer first is a Greedy rule. The perfect-knowledge planner uses full-map "
+                       "Dijkstra search and checks customer order. Neither is an AI model.")
 
-    st.markdown("**Part B · tuned Dueling DQN versus tuned D3QN**")
-    st.caption("These are single models trained with their selected settings and compared on the same "
-               "held-out trips. They are separate from the four default-model validation results above.")
-    tuned_comparison_path = RESULT_DIR / "dueling_part_b" / "part_b_single_model_comparison.csv"
-    if tuned_comparison_path.exists():
-        tuned = pd.read_csv(tuned_comparison_path)
-        tuned_models = ("Dueling DQN (tuned)", "D3QN (tuned)")
-        situations = ("normal test", "new order mid-trip", "unseen hotspot map")
-        tuned = tuned[tuned["model"].isin(tuned_models) & tuned["scenario"].isin(situations)].copy()
-        if all({"Dueling DQN (tuned)", "D3QN (tuned)"} <= set(tuned.loc[tuned["scenario"] == situation, "model"])
-               for situation in situations):
-            tuned["scenario"] = pd.Categorical(tuned["scenario"], categories=situations, ordered=True)
-            tuned["model"] = pd.Categorical(tuned["model"], categories=tuned_models, ordered=True)
-            tuned = tuned.sort_values(["scenario", "model"])
-            head_to_head = tuned[["scenario", "model", "success_rate", "on_time_order_rate",
-                                  "avg_trip_time_min"]].copy()
-            head_to_head.columns = ["Situation", "Model", "Trips completed (%)",
-                                    "Orders on time (%)", "Avg completed trip (min)"]
-            head_to_head["Situation"] = head_to_head["Situation"].astype(str).replace({
-                "normal test": "Normal trip", "new order mid-trip": "New order mid-trip",
-                "unseen hotspot map": "Unfamiliar traffic map",
-            })
-            head_to_head["Model"] = head_to_head["Model"].astype(str)
-            head_to_head["Trips completed (%)"] *= 100
-            head_to_head["Orders on time (%)"] *= 100
-            st.dataframe(head_to_head.style.format({
-                "Trips completed (%)": "{:.1f}%", "Orders on time (%)": "{:.1f}%",
-                "Avg completed trip (min)": "{:.1f}",
-            }), hide_index=True, width="stretch")
-            by_model = tuned.set_index(["scenario", "model"])
-            differences = [
-                (by_model.loc[(situation, "D3QN (tuned)"), "on_time_order_rate"]
-                 - by_model.loc[(situation, "Dueling DQN (tuned)"), "on_time_order_rate"]) * 100
-                for situation in situations
-            ]
-            st.info("In these saved test runs, tuned D3QN had a slightly higher order on-time rate "
-                    f"than tuned Dueling DQN: +{differences[0]:.1f}, +{differences[1]:.1f} and "
-                    f"+{differences[2]:.1f} percentage points for normal, mid-trip-order and unfamiliar-map "
-                    "trips. These small differences do not prove D3QN is always better.")
-            st.caption("Each tuned model was run with five training seeds on 500 test trips per seed "
-                       "in each situation. Average trip time includes completed trips only.")
-        else:
-            st.info("The saved tuned comparison is incomplete for one or more situations.")
-    else:
-        st.info("No saved tuned Dueling-versus-D3QN test comparison was found.")
-
-    st.markdown("**Part B · tuned D3QN voting team**")
-    st.caption("Five tuned D3QN models vote on each move. This later ensemble experiment is "
-               "reported separately from the single-model comparison above. All saved test trips "
-               "start after pickup; restaurant pickup legs in your custom route are not included.")
-    summary = RESULT_DIR / "2000trips_ensemble_summary.csv"
-    if summary.exists():
-        df = pd.read_csv(summary)
-        selected = df[df["model"] == "D3QN ensemble"]
-        if not selected.empty:
-            part_b_table = selected[["scenario", "success_rate", "on_time_order_rate",
-                                     "avg_trip_time_min"]].copy()
-            part_b_table.columns = ["Situation", "Trips completed (%)", "Orders on time (%)",
-                                    "Avg completed trip (min)"]
-            part_b_table["Trips completed (%)"] *= 100
-            part_b_table["Orders on time (%)"] *= 100
-            st.dataframe(part_b_table.style.format({
-                "Trips completed (%)": "{:.1f}%", "Orders on time (%)": "{:.1f}%",
-                "Avg completed trip (min)": "{:.1f}",
-            }), hide_index=True, width="stretch")
-        with st.expander("Compare the tuned team with Greedy and Dijkstra references"):
-            references = df[df["model"].isin(["Greedy", "Planner"])].copy()
-            references["model"] = references["model"].map({
-                "Greedy": "Nearest customer first (Greedy)",
-                "Planner": "Perfect-knowledge planner (Dijkstra)",
-            })
-            references = references[["scenario", "model", "success_rate", "on_time_order_rate",
-                                     "avg_trip_time_min"]]
-            references.columns = ["Situation", "Reference", "Trips completed (%)",
-                                  "Orders on time (%)", "Avg completed trip (min)"]
-            references["Trips completed (%)"] *= 100
-            references["Orders on time (%)"] *= 100
-            st.dataframe(references.style.format({
-                "Trips completed (%)": "{:.1f}%", "Orders on time (%)": "{:.1f}%",
-                "Avg completed trip (min)": "{:.1f}",
-            }), hide_index=True, width="stretch")
-            st.caption("The Dijkstra reference sees the full traffic map; the AI rider sees nearby traffic.")
-    else:
-        st.info("No saved tuned D3QN test summary was found.")
-
-    st.markdown("**Can we trust this result?**")
-    st.write("The four-model comparison uses 3 training seeds, 4,000 training episodes per seed, "
-             "and 500 shared validation trips per seed. The Part B single-model comparison uses "
-             "5 seeds and 500 test trips per seed and situation. The separate D3QN voting-team "
-             "study uses 2,000 test trips in each situation. All results are simulated, not real "
-             "road travel times.")
-    with st.expander("Evaluation details and limitations"):
-        st.markdown("- The multi-order data is split 70/15/15 into training, validation and test orders. "
-                    "The four default models share training settings and validation scenarios.\n"
-                    "- The four-model table is **validation** evidence; it is not a four-model test ranking. "
-                    "The tuned Part B single models are compared on the same held-out test scenarios; "
-                    "the voting team has its own larger test study.\n"
-                    "- On-time rate counts individual orders against simulated targets based on recorded "
-                    "delivery duration. It is not a real-world service guarantee.\n"
-                    "- Multi-restaurant pickup routes use a fixed reference planner before AI delivery; "
-                    "the saved model evaluations begin after pickup.")
+    # ---- Trust and limitations, kept together and closed by default ----
+    with st.expander("How reliable are these results?"):
+        st.markdown(
+            "- **Step 1** uses 3 training seeds, 4,000 training episodes per seed and 500 shared "
+            "**validation** trips per seed. It chooses designs; it is not a final test ranking.\n"
+            "- **Step 2** uses 5 seeds and 500 held-out **test** trips per seed in each situation.\n"
+            "- **Step 3** uses 2,000 test trips in each situation.\n"
+            "- Orders are split 70/15/15 into training, validation and test. On-time rate counts each "
+            "order against a simulated target based on recorded delivery duration, not a real-world "
+            "guarantee.\n"
+            "- Multi-restaurant pickup routes use a fixed reference planner before the AI takes over; the "
+            "saved evaluations begin after pickup. All results are simulated, not real road times.")
     st.page_link("pages/3_Data_and_Experiments.py",
                  label="See detailed several-delivery experiments", icon="🔬")
 
+# ------------------------------------------------------------------------------
+# TAB 3: HOW THE AI LEARNS
+# ------------------------------------------------------------------------------
 with tab_learning:
-    st.subheader("How the AI learns")
-    st.caption("Training explains how a model changes; the comparison tab shows its saved evaluation "
-               "results. These multi-delivery runs saved final model weights, not a sequence of "
-               "50-, 100- or 300-episode checkpoints, so a genuine stage-by-stage replay is unavailable.")
+    section_title("How the AI learns", "How the several-delivery models were trained.")
+    learn_steps([
+        ("Explore", "The rider starts with random moves and visits customers in a random order."),
+        ("Get feedback", "Each delivered order earns +50; late minutes, jams and slow moves cost points."),
+        ("Improve", "Over 4,000 practice trips it learns which customer to visit first and which blocks to avoid."),
+    ])
     learning_curve = RESULT_DIR / "stageA_learning_curves.png"
     if learning_curve.exists():
-        st.image(str(learning_curve), caption="Saved Stage A training curves", width="stretch")
-        st.caption("This saved Stage A training plot is a separate architecture experiment; "
-                   "use the shared validation table in Compare results for the four-model ranking.")
+        st.image(str(learning_curve), caption="Training curves from the design check (Stage A)", width="stretch")
+        st.caption("How to read it: each line is one design. Rising lines mean the rider is earning more "
+                   "reward per trip as practice goes on. This is a separate training run; the results tab "
+                   "has the comparison used to choose the model.")
     else:
         st.info("No multi-delivery training curve is saved on this computer.")
-    st.page_link("pages/3_Data_and_Experiments.py",
-                 label="See tuning, ablation and difficult-case studies", icon="🔬")
+    st.info("These several-delivery runs saved only their final model weights, so you cannot replay "
+            "earlier training stages here. To watch a model improve stage by stage, open "
+            "**One delivery → 3 · How the AI learns**.")
+    col_one, col_data = st.columns(2)
+    with col_one:
+        st.page_link("app.py", label="Watch a model learn (One delivery)", icon="🛵")
+    with col_data:
+        st.page_link("pages/3_Data_and_Experiments.py",
+                     label="See tuning, ablation and difficult-case studies", icon="🔬")
