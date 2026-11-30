@@ -128,14 +128,49 @@ with st.expander("🏁 How do the five learned models compare on the same delive
     else:
         st.info("The five-model experiment has not completed yet. Its results will appear here after the run finishes.")
 
+historical_app_csv = RESULT_DIR / "historical_app_45min_500orders.csv"
+with st.expander("🗺️ Historical app planner study · 45-minute target (separate experiment)"):
+    st.caption(
+        "This is the former optional planner comparison from the One delivery page, saved over "
+        "500 fixed-seed orders. It uses the app's available checkpoints and a 45-minute simulated "
+        "target; it is not the controlled Part A five-model experiment above. "
+        "Its average time includes unsuccessful attempts, so check delivery rate first."
+    )
+    if historical_app_csv.exists():
+        historical = pd.read_csv(historical_app_csv)
+        shown = historical[["Algorithm", "Delivery Rate", "SLA Adherence (<=45m)",
+                            "Avg Duration (min)"]].rename(columns={
+            "Algorithm": "Planner", "Delivery Rate": "Delivered",
+            "SLA Adherence (<=45m)": "Within 45 min",
+            "Avg Duration (min)": "Avg simulated time (min)",
+        })
+        learned_names = {
+            "Deep Q-Network (DQN)", "Double DQN", "Dueling DQN",
+            "Dueling Double DQN (D3QN)", "Tabular Q-Learning",
+        }
+        st.markdown("**Learned AI planners**")
+        st.dataframe(shown[shown["Planner"].isin(learned_names)], width="stretch", hide_index=True)
+        st.markdown("**Ensemble and reference planners · separate from the five learned models**")
+        st.dataframe(shown[~shown["Planner"].isin(learned_names)], width="stretch", hide_index=True)
+        st.caption(
+            "Direct route is Greedy; fastest-time planner uses full-map Dijkstra search; "
+            "Random moves is a sanity check. The Dueling DQN app policy uses its Part A checkpoint "
+            "while the other app policies use their historical checkpoints."
+        )
+    else:
+        st.info("The saved historical 45-minute app results are not available on this computer.")
+
 master_csv = RESULT_DIR / "master_all_models_results.csv"
 fallback_csv = DQN_RESULT_DIR / "results.csv"
 benchmark_csv = master_csv if master_csv.exists() else fallback_csv
 benchmark_image = RESULT_DIR / "master_comparison_chart.png"
-with st.expander("📊 What did the saved one-delivery benchmark find?"):
+with st.expander("📊 Historical one-delivery planner study (separate experiment)"):
     st.caption(
-        "These historical results were saved by the evaluation scripts. For a live comparison "
-        "on the same selected delivery, use 'Compare all planners' on the One delivery page."
+        "This older saved study uses different model checkpoints and an 80/20 order split, "
+        "so its scores must not be ranked beside the controlled five-model Part A results above. "
+        "Its on-time rate compares simulated minutes with each order's recorded duration. "
+        "The 45-minute app benchmark above uses another target, so their percentages should "
+        "not be compared directly."
     )
     if benchmark_image.exists():
         st.image(str(benchmark_image), width="stretch")
@@ -150,7 +185,13 @@ with st.expander("📊 What did the saved one-delivery benchmark find?"):
             "avg_hotspot_steps": "{:.2f}",
         }
         formats = {name: fmt for name, fmt in formats.items() if name in benchmark.columns}
-        st.dataframe(benchmark.style.format(formats), width="stretch", hide_index=True)
+        learned = benchmark[~benchmark["agent"].isin(["Random", "Greedy", "Planner"])].copy()
+        references = benchmark[benchmark["agent"].isin(["Random", "Greedy", "Planner"])].copy()
+        st.markdown("**Historical learned models and ensemble**")
+        st.dataframe(learned.style.format(formats), width="stretch", hide_index=True)
+        st.markdown("**Reference planners · not trained AI models**")
+        st.caption("Greedy follows the direct route; Planner uses full-map Dijkstra search; Random is a sanity check.")
+        st.dataframe(references.style.format(formats), width="stretch", hide_index=True)
     if not benchmark_image.exists() and not benchmark_csv.exists():
         st.info("No saved one-delivery benchmark has been found yet.")
 
@@ -238,9 +279,31 @@ st.caption(
     "This is a different task: one rider serves several customers. Its order-level on-time rate "
     "should not be ranked directly against the one-delivery results above."
 )
+multi_tuned_comparison = MULTI_RESULT_DIR / "dueling_part_b" / "part_b_single_model_comparison.csv"
+with st.expander("⚖️ Part B: tuned Dueling DQN versus tuned D3QN on the same trips"):
+    st.caption("These are two single-model results from five training seeds and 500 held-out test "
+               "trips per seed in each situation. The D3QN voting team below is a separate study.")
+    if multi_tuned_comparison.exists():
+        tuned = pd.read_csv(multi_tuned_comparison)
+        shown = tuned[["scenario", "model", "success_rate", "on_time_order_rate",
+                       "avg_trip_time_min"]].copy()
+        shown.columns = ["Situation", "Model", "Trips completed (%)", "Orders on time (%)",
+                         "Avg completed trip (min)"]
+        shown["Trips completed (%)"] *= 100
+        shown["Orders on time (%)"] *= 100
+        st.dataframe(shown.style.format({
+            "Trips completed (%)": "{:.1f}%", "Orders on time (%)": "{:.1f}%",
+            "Avg completed trip (min)": "{:.1f}",
+        }), width="stretch", hide_index=True)
+        st.caption("D3QN's on-time rates are slightly higher in these runs. The margins are small, "
+                   "so this does not establish a universal winner. Average trip time includes "
+                   "completed trips only.")
+    else:
+        st.info("The saved tuned single-model comparison is not available on this computer.")
+
 multi_summary = MULTI_RESULT_DIR / "2000trips_ensemble_summary.csv"
 multi_chart = MULTI_RESULT_DIR / "2000trips_ensemble_comparison.png"
-with st.expander("📦 How did the multi-order D3QN compare with its baselines?"):
+with st.expander("📦 How did the tuned D3QN voting team compare with its references?"):
     if multi_summary.exists():
         summary = pd.read_csv(multi_summary)
         shown = summary[summary["model"].isin(["Greedy", "Planner", "D3QN ensemble"])].copy()

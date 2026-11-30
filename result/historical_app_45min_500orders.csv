@@ -1,0 +1,10 @@
+Algorithm,Delivery Rate,SLA Adherence (<=45m),Benchmark Time Proxy,Avg Duration (min),Time Saved vs. Direct (min),Distance/Cost Saved (%),Heavy Traffic Hit,Compute Time (ms/order),Avg RL Reward
+Deep Q-Network (DQN),99.4%,72.0%,41.8%,35.02,-4.11,-13.3%,1.34,6.69,23.09
+Double DQN,100.0%,79.2%,49.0%,28.87,+2.05,+6.6%,0.66,5.77,30.17
+Dueling Double DQN (D3QN),100.0%,81.0%,48.4%,28.73,+2.19,+7.1%,0.62,11.0,30.39
+Dueling DQN,100.0%,81.6%,49.6%,28.13,+2.79,+9.0%,0.44,8.02,31.09
+Tabular Q-Learning,92.4%,71.0%,41.8%,47.84,-16.92,-54.7%,2.18,3.18,12.36
+Ensemble (QL + DQN + D3QN),100.0%,79.2%,48.2%,29.08,+1.84,+5.9%,0.75,20.71,30.09
+Direct Route (Baseline),100.0%,77.2%,45.6%,30.92,+0.00,+0.0%,1.32,2.19,27.78
+Shortest-Time Planner (Dijkstra),100.0%,81.8%,50.4%,27.91,+3.01,+9.7%,0.33,4.58,31.41
+Random Baseline,18.0%,5.2%,2.6%,194.04,-163.12,-527.6%,7.8,2.85,-136.37
