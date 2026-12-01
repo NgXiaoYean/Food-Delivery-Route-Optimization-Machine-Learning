@@ -1,0 +1,3 @@
+arch,model,train_seed,map,map_seed,train_time_s,success_rate,on_time_rate,avg_reward,std_reward,avg_steps,route_efficiency,avg_delivery_time_min,avg_hotspot_steps
+d3qn,D3QN,3,seen_map_0,0,1783.3,1.0,0.49,30.740200000000005,13.715580336245347,8.45,1.0,28.3992,0.514
+d3qn,D3QN,3,unseen_map_202,202,1783.3,1.0,0.492,30.644,13.792858441961913,8.45,1.0,28.498,0.548

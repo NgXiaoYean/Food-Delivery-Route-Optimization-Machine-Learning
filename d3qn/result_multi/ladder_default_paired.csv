@@ -1,6 +1,6 @@
 comparison,what_it_tests,mean_diff,ci_low,ci_high,interval_excludes_zero
-Double DQN minus DQN,Double effect (no dueling),-1.014,-3.34,1.316,False
-D3QN minus Dueling DQN,Double effect (with dueling),-0.968,-1.751,-0.281,True
-Dueling DQN minus DQN,Dueling effect (no double),3.583,1.55,6.172,True
-D3QN minus Double DQN,Dueling effect (with double),3.629,1.686,6.044,True
-D3QN minus DQN,Both together,2.615,0.634,5.184,True
+Double DQN minus DQN,Double effect (no dueling),-0.463,-1.951,1.03,False
+D3QN minus Dueling DQN,Double effect (with dueling),-0.885,-1.664,-0.256,True
+Dueling DQN minus DQN,Dueling effect (no double),2.308,0.948,3.967,True
+D3QN minus Double DQN,Dueling effect (with double),1.886,0.598,3.424,True
+D3QN minus DQN,Both together,1.423,0.083,3.053,True

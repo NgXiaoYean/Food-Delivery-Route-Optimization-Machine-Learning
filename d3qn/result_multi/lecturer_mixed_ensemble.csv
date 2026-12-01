@@ -1,0 +1,7 @@
+scenario,agent,success_rate_mean,success_rate_std,on_time_order_rate_mean,on_time_order_rate_std,avg_reward_mean,avg_reward_std,avg_hotspot_steps_mean,avg_hotspot_steps_std
+new order mid-trip,D3QN Single (ladder default),0.978,0.004,0.36,0.023,63.058,6.767,1.723,0.209
+new order mid-trip,Mixed Team (DQN+Dueling+D3QN),0.99,0.011,0.38,0.01,70.517,4.652,1.441,0.044
+normal test,D3QN Single (ladder default),0.997,0.001,0.409,0.008,52.81,1.031,1.037,0.075
+normal test,Mixed Team (DQN+Dueling+D3QN),0.999,0.001,0.421,0.003,54.557,0.476,0.886,0.025
+unseen hotspot map,D3QN Single (ladder default),0.999,0.001,0.409,0.006,53.817,0.802,0.839,0.041
+unseen hotspot map,Mixed Team (DQN+Dueling+D3QN),0.999,0.001,0.419,0.002,55.214,0.129,0.732,0.051

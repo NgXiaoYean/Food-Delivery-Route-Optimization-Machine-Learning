@@ -1,0 +1,22 @@
+{
+  "arch": "dueling",
+  "model": "Dueling DQN",
+  "config_id": 2,
+  "lr": 0.001,
+  "gamma": 0.95,
+  "hidden": 128,
+  "weight_decay": 0.0001,
+  "dropout": 0.1,
+  "tau": 0.005,
+  "dueling": true,
+  "double": false,
+  "train_and_eval_s": 1451.4,
+  "success_rate": 1.0,
+  "on_time_rate": 0.476,
+  "avg_reward": 29.9946,
+  "std_reward": 13.99917000539675,
+  "avg_steps": 8.632,
+  "route_efficiency": 0.9997142857142858,
+  "avg_delivery_time_min": 29.375400000000003,
+  "avg_hotspot_steps": 0.656
+}

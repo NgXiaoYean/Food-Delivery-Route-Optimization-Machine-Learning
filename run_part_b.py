@@ -88,6 +88,12 @@ def main() -> None:
             _run([sys.executable, "d3qn/tune_single_shortlist.py", "--arch", "both"])
             _run([sys.executable, "d3qn/d3qn_multi.py", "--stage", "B", "--n-configs", "8", "--resume"])
             _run([sys.executable, "d3qn/d3qn_multi.py", "--stage", "C", "--seeds", "5", "--resume"])
+            for cfg_id in range(1, 9):
+                _run([sys.executable, "d3qn/tune_dueling_multi.py", "--config", str(cfg_id)])
+            _run([sys.executable, "d3qn/tune_dueling_multi.py", "--select"])
+            for seed in range(5):
+                _run([sys.executable, "d3qn/tune_dueling_multi.py", "--seed", str(seed)])
+            _run([sys.executable, "d3qn/tune_dueling_multi.py", "--summary"])
             _run([sys.executable, "d3qn/compare_voting_teams_multi.py", "--episodes", "500"])
             _run([sys.executable, "d3qn/ensemble_multi.py", "--episodes", "2000"])
             _run([sys.executable, "d3qn/ablation_multi.py"])

@@ -1,0 +1,11 @@
+map,map_seed,comparison,metric,n_trips,resamples,mean_diff,ci95_low,ci95_high,excludes_zero
+seen_map_0,0,D3QN minus Dueling DQN,reward,500,5000,-0.5343,-0.6298,-0.4407,True
+seen_map_0,0,D3QN minus Dueling DQN,delivered,500,5000,0.0,0.0,0.0,False
+seen_map_0,0,D3QN minus Dueling DQN,on_time,500,5000,-0.0048,-0.0112,0.0012,False
+seen_map_0,0,D3QN minus Dueling DQN,steps,500,5000,0.0048,-0.0016,0.0144,False
+seen_map_0,0,D3QN minus Dueling DQN,hotspot_steps,500,5000,0.1376,0.1148,0.1612,True
+unseen_map_202,202,D3QN minus Dueling DQN,reward,500,5000,-0.3255,-0.4401,-0.209,True
+unseen_map_202,202,D3QN minus Dueling DQN,delivered,500,5000,0.0,0.0,0.0,False
+unseen_map_202,202,D3QN minus Dueling DQN,on_time,500,5000,-0.0092,-0.0152,-0.0036,True
+unseen_map_202,202,D3QN minus Dueling DQN,steps,500,5000,0.0008,0.0,0.0024,False
+unseen_map_202,202,D3QN minus Dueling DQN,hotspot_steps,500,5000,0.0844,0.0564,0.1128,True
