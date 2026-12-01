@@ -668,7 +668,7 @@ def show_tuning_step():
               - by_model.loc[(s, "Dueling DQN (tuned)"), "on_time_order_rate"]) * 100 for s in situations]
     st.success("Tuned **D3QN** got slightly more orders on time than tuned Dueling DQN in all three "
                f"situations (+{gains[0]:.1f}, +{gains[1]:.1f} and +{gains[2]:.1f} percentage points), "
-               "so D3QN goes on to step 3. The gaps are small.")
+               "so step 3 compares five-model teams of both designs. The gaps are small.")
     chart = tuned[["scenario", "model", "on_time_order_rate"]].copy()
     chart["Situation"] = chart["scenario"].map(SITUATION_NAMES)
     chart["Orders on time (%)"] = chart["on_time_order_rate"] * 100
@@ -692,13 +692,15 @@ def show_tuning_step():
 
 
 def show_team_step(team):
-    """Step 3 (Part B ensemble): five tuned D3QN models vote on every move."""
-    st.caption("Five tuned D3QN models vote on every move. Tested on 2,000 trips in each situation, "
-               "next to two non-AI references. All trips start after pickup.")
+    """Step 3 (Part B ensemble): compare two five-model voting teams."""
+    st.caption("Five tuned models of each design vote on every move for one rider. Both teams were "
+               "tested on the same 500 trips in each situation, next to two non-AI references. "
+               "All trips start after pickup.")
     if team is None:
-        st.info("No saved tuned D3QN test summary was found.")
+        st.info("No saved matched voting-team comparison was found.")
         return
-    keep = {"D3QN ensemble": "AI: D3QN voting team",
+    keep = {"Dueling DQN voting team": "Dueling DQN voting team",
+            "D3QN voting team": "D3QN voting team",
             "Greedy": "Nearest customer first (Greedy)",
             "Planner": "Perfect-knowledge planner (Dijkstra)"}
     chart = team[team["model"].isin(keep)].copy()
@@ -710,11 +712,11 @@ def show_team_step(team):
         y=alt.Y("Planner:N", title=None, sort=order, axis=alt.Axis(labelLimit=260)),
         x=alt.X("Orders on time (%):Q", title="Orders on time (%)"),
         color=alt.Color("Planner:N", sort=order, legend=None,
-                        scale=alt.Scale(range=["#EA580C", "#CBD5E1", "#64748B"])),
+                        scale=alt.Scale(range=["#2563EB", "#EA580C", "#CBD5E1", "#64748B"])),
         row=alt.Row("Situation:N", title=None, sort=list(SITUATION_NAMES.values()),
                     header=alt.Header(labelAngle=0, labelAlign="left")),
         tooltip=["Situation", "Planner", alt.Tooltip("Orders on time (%):Q", format=".1f")],
-    ).properties(height=66), width="stretch")
+    ).properties(height=88), width="stretch")
     st.caption("The perfect-knowledge planner sees the whole traffic map in advance, so it is a best-case "
                "reference. The AI rider only sees nearby traffic.")
     with st.expander("See the exact numbers"):
@@ -731,24 +733,36 @@ def show_team_step(team):
 with tab_results:
     section_title("Which AI plans several deliveries best?",
                   "Saved experiments. Changing the trip on the left only changes the example routes below.")
-    team_path = RESULT_DIR / "2000trips_ensemble_summary.csv"
-    team = pd.read_csv(team_path) if team_path.exists() else None
+    team_path = RESULT_DIR / "voting_teams_500_summary.csv"
+    reference_path = RESULT_DIR / "ensemble_summary.csv"
+    if team_path.exists() and reference_path.exists():
+        team = pd.concat([
+            pd.read_csv(team_path),
+            pd.read_csv(reference_path).query("model in ['Greedy', 'Planner']"),
+        ], ignore_index=True)
+    else:
+        team = None
     normal = team[team["scenario"] == "normal test"].set_index("model") if team is not None else None
-    if normal is not None and {"D3QN ensemble", "Greedy", "Planner"} <= set(normal.index):
-        ai, greedy, planner = (normal.loc[name] for name in ("D3QN ensemble", "Greedy", "Planner"))
+    if normal is not None and {"Dueling DQN voting team", "D3QN voting team", "Greedy", "Planner"} <= set(normal.index):
+        dueling, d3qn, greedy, planner = (normal.loc[name] for name in
+                                           ("Dueling DQN voting team", "D3QN voting team", "Greedy", "Planner"))
         answer_card(
             "Answer",
-            "🏆 Tuned D3QN voting team",
-            f"Five tuned D3QN models voting together completed {ai['success_rate'] * 100:.0f}% of normal "
-            f"test trips and got {ai['on_time_order_rate'] * 100:.1f}% of orders on time. That beats "
-            f"nearest-customer-first ({greedy['on_time_order_rate'] * 100:.1f}%) and comes close to the "
-            f"perfect-knowledge planner that sees the whole map ({planner['on_time_order_rate'] * 100:.1f}%). "
-            "It was reached in three steps:",
+            "D3QN voting team · small edge",
+            f"On 500 shared normal test trips, the Dueling DQN voting team got "
+            f"{dueling['on_time_order_rate'] * 100:.1f}% of orders on time and the D3QN voting team "
+            f"got {d3qn['on_time_order_rate'] * 100:.1f}%. They completed "
+            f"{dueling['success_rate'] * 100:.0f}% and {d3qn['success_rate'] * 100:.0f}% of trips, "
+            "respectively. D3QN was slightly ahead on the two harder "
+            f"situations shown below. The normal-trip references got "
+            f"{greedy['on_time_order_rate'] * 100:.1f}% (Greedy) and "
+            f"{planner['on_time_order_rate'] * 100:.1f}% (full-map Dijkstra). "
+            "These small gaps do not prove one voting team is always better.",
         )
     learn_steps([
         ("Pick a design", "Four DQN-family models with equal settings; validation shows which are worth tuning."),
         ("Tune", "The two closest designs get tuned settings and are tested on held-out trips."),
-        ("Voting team", "Five tuned D3QN models vote on every move for a steadier result."),
+        ("Voting team", "The two tuned designs each form a five-model team and face the same test trips."),
     ])
     step = st.segmented_control("Show the evidence for", RESULT_STEPS, default=RESULT_STEPS[0],
                                 key="multi_results_step") or RESULT_STEPS[0]
@@ -813,7 +827,8 @@ with tab_results:
             "- **Step 1** uses 3 training seeds, 4,000 training episodes per seed and 500 shared "
             "**validation** trips per seed. It chooses designs; it is not a final test ranking.\n"
             "- **Step 2** uses 5 seeds and 500 held-out **test** trips per seed in each situation.\n"
-            "- **Step 3** uses 2,000 test trips in each situation.\n"
+            "- **Step 3** compares two five-model teams on the same 500 test trips in each situation. "
+            "A separate D3QN-only 2,000-trip study is in Data & experiments.\n"
             "- Orders are split 70/15/15 into training, validation and test. On-time rate counts each "
             "order against a simulated target based on recorded delivery duration, not a real-world "
             "guarantee.\n"

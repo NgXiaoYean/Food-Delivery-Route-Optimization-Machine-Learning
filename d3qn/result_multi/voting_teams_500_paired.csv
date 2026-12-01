@@ -1,0 +1,16 @@
+scenario,metric,difference,mean,ci95_low,ci95_high
+normal test,delivered_all,D3QN minus Dueling DQN,0.0,0.0,0.0
+normal test,reward,D3QN minus Dueling DQN,0.16590000000000008,-0.054717500000000016,0.3874125
+normal test,steps,D3QN minus Dueling DQN,-0.016,-0.032,-0.004
+normal test,late_min,D3QN minus Dueling DQN,-0.09339999999999982,-0.3214449999999997,0.12245499999999976
+normal test,hotspot_steps,D3QN minus Dueling DQN,-0.02,-0.062,0.022
+new order mid-trip,delivered_all,D3QN minus Dueling DQN,0.002,0.0,0.006
+new order mid-trip,reward,D3QN minus Dueling DQN,0.2892000000000002,-0.5161574999999999,1.2193550000000004
+new order mid-trip,steps,D3QN minus Dueling DQN,-0.136,-0.466,0.126
+new order mid-trip,late_min,D3QN minus Dueling DQN,0.32399999999999995,-0.5548649999999994,1.2318749999999992
+new order mid-trip,hotspot_steps,D3QN minus Dueling DQN,-0.026,-0.08804999999999999,0.038
+unseen hotspot map,delivered_all,D3QN minus Dueling DQN,0.0,0.0,0.0
+unseen hotspot map,reward,D3QN minus Dueling DQN,0.1572000000000001,-0.0773225,0.3816325000000001
+unseen hotspot map,steps,D3QN minus Dueling DQN,-0.012,-0.032,0.004
+unseen hotspot map,late_min,D3QN minus Dueling DQN,-0.17999999999999972,-0.39440999999999976,0.04123000000000011
+unseen hotspot map,hotspot_steps,D3QN minus Dueling DQN,-0.048,-0.102,0.002
