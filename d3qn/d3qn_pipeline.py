@@ -113,13 +113,19 @@ def make_d3qn_policy(net: nn.Module):
 
 def train_d3qn(env, cfg: dict, verbose: bool = False):
     """
-    Train either Vanilla Double DQN (`dueling=False`) or Dueling Double DQN (`dueling=True`)
-    with L2 regularization (`weight_decay`), Dropout, and Polyak / periodic target updates.
+    Train a DQN-family agent on the 15D single-order state space:
+      - dueling=True,  double=True  -> Dueling Double DQN (D3QN)
+      - dueling=True,  double=False -> Dueling DQN
+      - dueling=False, double=True  -> Double DQN (Standard MLP)
+      - dueling=False, double=False -> Standard DQN (MLP)
+    Supports L2 regularization (`weight_decay`), Dropout, and Polyak / periodic target updates.
     """
-    random.seed(SEED)
-    np.random.seed(SEED)
-    torch.manual_seed(SEED)
-    env.rng = np.random.default_rng(SEED)
+    seed = int(cfg.get("seed", SEED))
+    double = bool(cfg.get("double", True))
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    env.rng = np.random.default_rng(seed)
 
     if cfg.get("dueling", True):
         online = DuelingQNetwork(obs_dim=OBS_DIM_V3, hidden=cfg["hidden"], dropout=cfg.get("dropout", 0.0))
@@ -178,13 +184,17 @@ def train_d3qn(env, cfg: dict, verbose: bool = False):
                 q = online(s).gather(1, a)
 
                 with torch.no_grad():
-                    # Double Q-Learning target: online selects action, target evaluates Q-value
-                    if has_dropout:
-                        online.eval()
-                    best_actions = online(s2).argmax(1, keepdim=True)
-                    if has_dropout:
-                        online.train()
-                    best_next = target(s2).gather(1, best_actions)
+                    if double:
+                        # Double Q-Learning target: online selects action, target evaluates Q-value
+                        if has_dropout:
+                            online.eval()
+                        best_actions = online(s2).argmax(1, keepdim=True)
+                        if has_dropout:
+                            online.train()
+                        best_next = target(s2).gather(1, best_actions)
+                    else:
+                        # Standard DQN / Dueling DQN target: target network both selects and evaluates
+                        best_next = target(s2).max(1, keepdim=True)[0]
                     y = r + cfg["gamma"] * best_next * (1.0 - d)
 
                 loss = nn.functional.smooth_l1_loss(q, y)

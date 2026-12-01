@@ -101,25 +101,25 @@ python data_checks.py
 python eda.py
 python missing_data_study.py
 
-# 3. Official Part A Controlled 5-Model Comparison (Single-Order, 64/16/20 split, 5 seeds)
-python -B -m compare.part_a_comparison --smoke   # quick wiring check
-python -B -m compare.part_a_comparison           # full 5-seed run -> compare/part_a_summary.json
+# 3. Official Part A (Untuned Controlled Comparisons & Shortlisting)
+python run_part_a.py --report-only               # print saved Part A tables (no retraining)
+python run_part_a.py --quick                     # quick smoke test
+python run_part_a.py                             # full 5-seed Part A (compare/ + d3qn/ladder_multi.py)
+# Note: in compare/part_a_comparison.py, Q-Learning uses safe_argmax via make_ql_policy while the
+# four DQN-family models use greedy argmax; this is preserved so compare/part_a_summary.json stays reproducible.
 
-# 4. Multi-Order D3QN Pipeline (Part A Ladder + Part B Search, 5-Seed Ensemble, Ablation & Robustness)
-python d3qn/ladder_multi.py --seeds 5            # Part A 4-way ladder (DQN, Double DQN, Dueling DQN, D3QN)
-python d3qn/d3qn_multi.py --stage A              # Architecture check on validation trips
-python d3qn/d3qn_multi.py --stage B --n-configs 8  # Random search on validation trips -> best_config.json
-python d3qn/d3qn_multi.py --stage C --seeds 5    # Train 5 seeds & score once on test scenarios
-python d3qn/ensemble_multi.py --episodes 2000    # 5-seed ensemble + paired bootstrap 95% CIs
-python d3qn/ablation_multi.py                    # One-at-a-time hyperparameter & feature ablation
-python d3qn/robustness_multi.py                  # 10 rule sets, input masking & action-filter tests
+# 4. Official Part B (Equal Tuning of Shortlisted Dueling DQN & D3QN, Ensembles & Stress Tests)
+python run_part_b.py --report-only               # print saved Part B tables (no retraining)
+python run_part_b.py --quick                     # quick smoke test
+python run_part_b.py                             # full Part B (single-order shortlist + multi-order suite)
+python d3qn/tune_single_shortlist.py --arch both # fair single-order Part B tuning -> d3qn/result_single/
+python d3qn/tune_dueling_multi.py --summary      # multi-order Dueling DQN Part B -> d3qn/result_multi/dueling_part_b/
 python d3qn/retrain_study_multi.py --study grid  # Grid-size scalability (6x6 to 15x15)
 python d3qn/retrain_study_multi.py --study calibrated  # Data-fitted clock retrain
-python d3qn/error_analysis_multi.py              # Regret breakdown by customer count, traffic & weather
 python d3qn/timing_multi.py                      # Per-decision CPU latency
 python d3qn/split_study_multi.py --seeds 3       # Split-ratio & split-seed sensitivity
 
-# 5. Single-Order Pipelines, Unseen-Map Check & Unit Tests
+# 5. Appendix / Historical Single-Seed Pipelines (Powering app.py & result/master_all_models_results.csv)
 python q_learning/q_learning_pipeline.py
 python dqn/dqn_v1.py
 python dqn/dqn_v2.py
@@ -129,8 +129,19 @@ python d3qn/d3qn_pipeline.py
 python evaluate.py
 python evaluate_unseen_map.py
 python analyze_errors.py
-python -B -m unittest tests.test_core -v
+pytest tests/ -q
 
 # 6. Launch Interactive 3-Page Streamlit Dashboard
 streamlit run app.py
 ```
+
+---
+
+## 🗺️ Stage Map: Data → Part A → Part B → Appendix
+
+| Stage | Purpose | Official Scripts & Outputs |
+| :--- | :--- | :--- |
+| **1. Data** | Clean, check assumptions, EDA, missing-data study | `clean_data.py`, `data_checks.py`, `eda.py`, `missing_data_study.py` → `data/dataset_clean.csv` |
+| **2. Part A (Untuned)** | State representation design (`v1`–`v3`) & fair untuned model screening | `run_part_a.py` (`compare/part_a_comparison.py`, `d3qn/ladder_multi.py`) → `compare/part_a_summary.json`, `d3qn/result_multi/ladder_default_*` |
+| **3. Part B (Shortlisted)** | Equal 8-config tuning (`Dueling DQN` vs `D3QN`), 5-seed ensembles, ablation, robustness, error analysis | `run_part_b.py` (`d3qn/tune_single_shortlist.py`, `d3qn/d3qn_multi.py`, `d3qn/tune_dueling_multi.py`, `d3qn/compare_voting_teams_multi.py`, `d3qn/ensemble_multi.py`, `ablation_multi.py`, `robustness_multi.py`, `error_analysis_multi.py`) → `d3qn/result_single/`, `d3qn/result_multi/` |
+| **4. Appendix (Historical Single-Seed)** | Individual single-seed checkpoints loaded by `app.py` and `evaluate.py` (labelled with `stage`) | `q_learning/`, `dqn/`, `d3qn/d3qn_pipeline.py`, `evaluate.py` → `result/master_all_models_results.csv` |

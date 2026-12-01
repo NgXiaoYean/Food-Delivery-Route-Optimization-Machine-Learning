@@ -31,6 +31,12 @@ data/zomato_dataset.csv
 !d3qn/result_multi/*.png
 !d3qn/result_multi/*.json
 !d3qn/result_multi/*.txt
+!d3qn/result_multi/dueling_part_b/*.pt
+!d3qn/result_multi/dueling_part_b/*.csv
+!d3qn/result_multi/dueling_part_b/*.json
+!d3qn/result_single/*.pt
+!d3qn/result_single/*.csv
+!d3qn/result_single/*.json
 !q_learning/result/*.pkl
 !q_learning/result/*.csv
 !q_learning/result/*.png
