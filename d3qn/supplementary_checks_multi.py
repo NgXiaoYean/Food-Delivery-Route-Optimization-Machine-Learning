@@ -1,4 +1,4 @@
-"""Zero-retraining supplementary checks for lecturer / rubric defence.
+"""Supplementary evaluation checks (zero retraining).
 
 Runs four fast, self-contained analyses using already-saved checkpoints and JSONs:
   1. Hotspot-Avoiding Greedy baseline (uses the same 4-neighbour hotspot sensors
@@ -8,10 +8,10 @@ Runs four fast, self-contained analyses using already-saved checkpoints and JSON
   3. Failed-trip diagnosis: replays every trip in error_failed_trips.csv and
      classifies failure cause (loop vs step_limit).
   4. Part A 5-model significance test: computes per-seed mean/std and Welch's
-     t-test (plus exact permutation p-value) from compare/part_a_summary.json.
+     t-test (plus normal-approx p-value) from compare/part_a_summary.json.
 
 Run from the project root:
-    python d3qn/lecturer_checks_multi.py
+    python d3qn/supplementary_checks_multi.py
 """
 from __future__ import annotations
 
@@ -74,7 +74,7 @@ def run_hotspot_greedy_check(ctx: dict, episodes: int = 500) -> pd.DataFrame:
             res = evaluate_multi(pol, ctx[env_key], episodes, name, 0)
             rows.append({"scenario": scenario, **res})
     df = pd.DataFrame(rows)
-    df.to_csv(RESULT_DIR / "lecturer_hotspot_greedy.csv", index=False)
+    df.to_csv(RESULT_DIR / "hotspot_greedy_comparison.csv", index=False)
     print("\n=== [1] Blind Greedy vs Hotspot-Avoiding Greedy (500 test trips) ===")
     print(df[["scenario", "agent", "success_rate", "on_time_order_rate", "avg_reward", "avg_hotspot_steps"]].round(3).to_string(index=False))
     return df
@@ -101,7 +101,7 @@ def run_mixed_ensemble_check(ctx: dict, episodes: int = 500) -> pd.DataFrame:
     df = pd.DataFrame(rows)
     summary = df.groupby(["scenario", "agent"])[["success_rate", "on_time_order_rate", "avg_reward", "avg_hotspot_steps"]].agg(["mean", "std"]).round(3)
     summary.columns = [f"{m}_{s}" for m, s in summary.columns]
-    summary.to_csv(RESULT_DIR / "lecturer_mixed_ensemble.csv")
+    summary.to_csv(RESULT_DIR / "mixed_ensemble_summary.csv")
     print("\n=== [2] Mixed-Architecture Ensemble (DQN + Dueling + D3QN, 3 seeds) ===")
     print(summary.to_string())
     return df
@@ -153,7 +153,7 @@ def run_failed_trip_diagnosis(ctx: dict) -> pd.DataFrame:
             "cause": cause,
         })
     diag = pd.DataFrame(rows)
-    diag.to_csv(RESULT_DIR / "lecturer_failed_trips_diagnosis.csv", index=False)
+    diag.to_csv(RESULT_DIR / "failed_trips_diagnosis.csv", index=False)
     print("\n=== [3] Failed-Trip Replay Diagnosis ===")
     print(diag["cause"].value_counts().to_string())
     return diag
@@ -199,7 +199,7 @@ def run_part_a_significance() -> pd.DataFrame:
                 "n_seeds": len(a),
             })
     df = pd.DataFrame(rows)
-    df.to_csv(RESULT_DIR / "lecturer_part_a_welch.csv", index=False)
+    df.to_csv(RESULT_DIR / "part_a_welch_test.csv", index=False)
     print("\n=== [4] Part A 5-Seed Significance Check (from compare/part_a_summary.json) ===")
     print(df[df["metric"] == "reward"].to_string(index=False))
     return df
