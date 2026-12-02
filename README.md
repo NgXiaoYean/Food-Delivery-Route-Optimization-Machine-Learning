@@ -2,6 +2,8 @@
 
 An end-to-end Reinforcement Learning system optimizing urban food delivery routes under dynamic traffic, weather, and congestion hotspots, grounded in **40,482 cleaned delivery orders** (from 45,584 raw records) from the [Kaggle Zomato Delivery Operations Analytics Dataset](https://www.kaggle.com/datasets/saurabhbadole/zomato-delivery-operations-analytics-dataset?select=Zomato+Dataset.csv).
 
+The raw Kaggle CSV is used locally for data preparation and is not redistributed with this repository. Download it from the linked source as `data/zomato_dataset.csv` if you need to rerun cleaning. [Kaggle's dataset metadata](https://www.kaggle.com/api/v1/datasets/view/saurabhbadole/zomato-delivery-operations-analytics-dataset) currently labels its licence **“Other (specified in description)”**, but its description does not state clear redistribution terms. Do not fill a report's licence field with an assumed open licence; verify the source terms before sharing the raw or cleaned order data. The cleaned data and saved results remain in the repository so the dashboard can run.
+
 ---
 
 ## 👥 3-Algorithm Architecture (Mapped to Team Members & Assessment Rubric)
@@ -11,7 +13,7 @@ An end-to-end Reinforcement Learning system optimizing urban food delivery route
 | **`q_learning/`** | **1. Tabular Q-Learning** | Model-Free Tabular TD(0) | Raw 40k Discrete States (`v1`, 15.6% success) $\rightarrow$ Refined Relative + Hotspot States (`v2`, 73.8% success) | Validation search over LR ($\alpha$), Discount ($\gamma$), & L2 Q-Table Regularization (`weight_decay=1e-3`) $\rightarrow$ **92.8% delivered (same map, 64/16/20 split)** / **72.0% delivered (unseen map 202)** |
 | **`dqn/`** | **2. Deep Q-Network (DQN)** | Value-Based Deep RL (MLP + Replay + Target Net) | `v1` Raw 8D (23.0%) $\rightarrow$ `v2` +Direction & Scaling (**100%**, 29.09 reward) $\rightarrow$ `v3` +Hotspot Radar (**100%**, 30.02 reward) | Validation hyperparameter search (Double-Q update), Missing-Data Handling Study, & Stress Testing across 4 extreme scenarios |
 | **`d3qn/`** | **3. Dueling Double DQN (D3QN)** | Dual-Stream Value $V(s)$ + Advantage $A(s,a)$ & Double Q-Update | Controlled 4-way DQN-family comparison (`DQN`, `Double DQN`, `Dueling DQN`, `D3QN` in `compare/part_a_comparison.py` & `d3qn/ladder_multi.py`) | Multi-order (`env_multi.py`, 1–3 customers, 70/15/15 split): Validation Random Search, 5-Seed Ensemble with Paired Bootstrap 95% CIs, One-at-a-Time Ablation, 10-Rule Sensitivity, Calibrated Clock & Grid-Size Scalability |
-| **`evaluate.py` & `app.py`** | **Ensembles & Streamlit Prototype** | Standardized Q-Value Fusion | Automated 8-metric single-order & multi-order benchmarks against `Random`, `Greedy`, and `Dijkstra Planner` | Single-order D3QN (**30.79 reward**, 0.52 hotspots) & 3-family ensemble (**30.69 reward**), Multi-order 5-seed `D3QN` ensemble, & 3-Page **Streamlit Prototype UI** (`app.py`, `pages/2_Multi_Order_D3QN.py`, `pages/3_Data_and_Experiments.py`) |
+| **`evaluate.py` & `app.py`** | **Ensembles & Streamlit Prototype** | Standardized Q-Value Fusion | Automated 8-metric single-order & multi-order benchmarks against `Random`, `Greedy`, and `Dijkstra Planner` | Historical single-seed D3QN checkpoint (**30.79 reward**, 0.52 hotspots); separate tuned Part B D3QN five-seed result: **30.40 mean reward** on the seen map (`d3qn/result_single/final_test_summary.csv`). The historical 3-family ensemble scored **30.69 reward**. The multi-order study includes a 5-seed `D3QN` ensemble and a 3-page **Streamlit Prototype UI** (`app.py`, `pages/2_Multi_Order_D3QN.py`, `pages/3_Data_and_Experiments.py`). These different runs are not a fair ranking. |
 
 > **Note on Tabular Q-Learning on Seen vs. Unseen Maps (`92.8%` vs. `72.0%` / `57.8%`):**
 > - **`92.8%` (Seen Map `map_seed=0`, `q_learning/q_learning_pipeline.py`):** Trained on `map_seed=0` (64/16/20 split, validation-selected L2 `weight_decay=1e-3`) and evaluated on the same fixed hotspot map (`map_seed=0`).
@@ -27,7 +29,7 @@ An end-to-end Reinforcement Learning system optimizing urban food delivery route
 
 ```text
 ├── data/
-│   ├── zomato_dataset.csv             # Raw Kaggle Zomato dataset (45,584 rows)
+│   ├── zomato_dataset.csv             # Download separately from Kaggle; local only (45,584 rows)
 │   ├── dataset_clean.csv              # Cleaned delivery dataset (40,482 valid orders)
 │   ├── cleaning_log.csv               # Step-by-step data cleaning audit log
 │   └── data_checks.csv                # Empirical verification of negative-GPS & dropped-row assumptions
@@ -61,13 +63,16 @@ An end-to-end Reinforcement Learning system optimizing urban food delivery route
 ├── exploration/
 │   └── zomato_exploration/            # 16 EDA distributions, correlations & dataset report
 ├── result/
-│   ├── master_all_models_results.csv  # Historical single-order 8-metric scoreboard (80/20 split, same map)
+│   ├── master_all_models_results.csv  # Historical single-order 8-metric scoreboard (80/20 split, same map; mixes tuned and untuned checkpoints, so not a fair ranking)
 │   ├── seen_vs_unseen_map_results.csv # Saved 80/20 models on seen map (map_seed=0) vs unseen map (map_seed=202)
 │   ├── master_comparison_chart.png    # 4-panel multi-algorithm visual benchmark
 │   ├── missing_data_comparison.csv    # Part B.1 missing-data strategy comparison
 │   └── error_analysis/                # Single-order breakdown tables & charts by traffic, weather & distance
 ├── tests/
-│   └── test_core.py                   # Core unit tests (splits, seed reproducibility, rewards, Double-Q, Planner)
+│   ├── test_core.py                   # Splits, reproducibility, rewards, Double-Q and planner
+│   ├── test_learning_models.py        # Saved-model and training-stage checks
+│   ├── test_learning_view.py          # Learning replay and checkpoint checks
+│   └── test_multi_pickup_demo.py      # Several-delivery restaurant pickup checks
 ├── pages/
 │   ├── 2_Multi_Order_D3QN.py          # Page 2: Multi-order D3QN interactive simulator & 2,000-trip results
 │   ├── 3_Data_and_Experiments.py      # Page 3: Saved project evidence (cleaning, 5-model Part A, benchmarks)
@@ -92,8 +97,8 @@ An end-to-end Reinforcement Learning system optimizing urban food delivery route
 ## 🚀 Execution Commands
 
 ```bash
-# 1. Install dependencies
-pip install -r requirements.txt
+# 1. Install dependencies (tested on Python 3.13.9)
+python -m pip install -r requirements.txt
 
 # 2. Data Preparation, Sanity Checks, EDA & Missing-Data Strategy Study
 python clean_data.py
@@ -129,7 +134,7 @@ python d3qn/d3qn_pipeline.py
 python evaluate.py
 python evaluate_unseen_map.py
 python analyze_errors.py
-python -B -m unittest tests.test_core -v
+python -B -m unittest discover -s tests -p "test_*.py" -v
 
 # 6. Launch Interactive 3-Page Streamlit Dashboard
 streamlit run app.py
