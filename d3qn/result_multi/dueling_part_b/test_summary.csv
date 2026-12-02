@@ -1,0 +1,4 @@
+scenario,success_rate_mean,success_rate_std,on_time_order_rate_mean,on_time_order_rate_std,avg_reward_mean,avg_reward_std,avg_trip_time_min_mean,avg_trip_time_min_std,avg_late_min_mean,avg_late_min_std,avg_hotspot_steps_mean,avg_hotspot_steps_std
+new order mid-trip,0.991,0.008,0.379,0.005,72.041,2.29,62.841,0.399,38.953,0.458,1.642,0.077
+normal test,1.0,0.001,0.415,0.003,54.229,0.179,42.194,0.247,20.645,0.25,1.034,0.069
+unseen hotspot map,1.0,0.0,0.418,0.004,55.029,0.227,41.655,0.173,20.105,0.186,0.851,0.055

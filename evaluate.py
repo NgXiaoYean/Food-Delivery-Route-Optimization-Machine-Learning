@@ -336,9 +336,22 @@ if __name__ == "__main__":
         ens_pol = make_cross_algorithm_ensemble(ql_best_agent, net_v2, net_v3, d3qn_net)
         results.append(evaluate_policy(ens_pol, env, name="3-Model Ensemble"))
 
+    STAGE_BY_AGENT = {
+        "Random": "Baseline",
+        "Greedy": "Baseline",
+        "Planner": "Baseline",
+        "DQN v1": "Part A, untuned",
+        "DQN v2": "Part A, untuned",
+        "DQN v3": "Part A, untuned",
+        "Q-Learning (Tuned)": "Part B, tuned",
+        "D3QN": "Part B, tuned",
+        "3-Model Ensemble": "Part B, tuned",
+    }
+
     table = pd.DataFrame(results)
+    table.insert(1, "stage", table["agent"].map(STAGE_BY_AGENT).fillna("Appendix"))
     print("\n" + "=" * 95)
-    print("MASTER MULTI-ALGORITHM BENCHMARK (500 UNSEEN ZOMATO TEST ORDERS)")
+    print("SINGLE-SEED REFERENCE & APP DEMO BENCHMARK (500 ZOMATO TEST ORDERS)")
     print("=" * 95)
     print(table.round(3).to_string(index=False))
 

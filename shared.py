@@ -59,7 +59,14 @@ def safe_argmax(q_values, env, prev_pos, wall_pen: float = 10.0, back_pen: float
     return int(np.argmax(q))
 
 
-def evaluate_policy(policy_fn, env, episodes: int = 500, name: str = "agent", seed_offset: int = 0) -> dict:
+def evaluate_policy(
+    policy_fn,
+    env,
+    episodes: int = 500,
+    name: str = "agent",
+    seed_offset: int = 0,
+    return_episodes: bool = False,
+):
     """
     Run `policy_fn(env)` on seeds `seed_offset .. seed_offset + episodes - 1`
     (use `seed_offset=1000` on validation while tuning, `seed_offset=0` on test once at the end)
@@ -81,9 +88,11 @@ def evaluate_policy(policy_fn, env, episodes: int = 500, name: str = "agent", se
 
     wins, on_time = 0, 0
     rewards, steps, minutes, efficiencies, hotspot_counts = [], [], [], [], []
+    episode_rows = []
 
     for ep in range(episodes):
-        env.reset(seed=seed_offset + ep)
+        ep_seed = seed_offset + ep
+        env.reset(seed=ep_seed)
         manhattan_dist = abs(env.pos[0] - env.dest[0]) + abs(env.pos[1] - env.dest[1])
         done, ep_r, hot = False, 0.0, 0
         info = {"delivered": False, "steps": 0, "elapsed_min": 0.0}
@@ -111,14 +120,28 @@ def evaluate_policy(policy_fn, env, episodes: int = 500, name: str = "agent", se
 
         if delivered:
             minutes.append(info["elapsed_min"])
-            if info["elapsed_min"] <= getattr(env, "benchmark_min", float("inf")):
-                on_time += 1
+            ep_on_time = int(info["elapsed_min"] <= getattr(env, "benchmark_min", float("inf")))
+            on_time += ep_on_time
             eff = min(1.0, manhattan_dist / max(1, info["steps"]))
             efficiencies.append(eff)
         else:
+            ep_on_time = 0
+            eff = 0.0
             efficiencies.append(0.0)
 
-    return {
+        if return_episodes:
+            episode_rows.append({
+                "seed": ep_seed,
+                "delivered": int(delivered),
+                "on_time": ep_on_time,
+                "reward": float(ep_r),
+                "steps": int(info["steps"]),
+                "elapsed_min": float(info["elapsed_min"]) if delivered else float("nan"),
+                "efficiency": float(eff),
+                "hotspot_steps": int(hot),
+            })
+
+    summary = {
         "agent": name,
         "success_rate": wins / episodes,
         "on_time_rate": on_time / episodes,
@@ -129,3 +152,6 @@ def evaluate_policy(policy_fn, env, episodes: int = 500, name: str = "agent", se
         "avg_delivery_time_min": float(np.mean(minutes)) if minutes else float("nan"),
         "avg_hotspot_steps": float(np.mean(hotspot_counts)),
     }
+    if return_episodes:
+        return summary, pd.DataFrame(episode_rows)
+    return summary

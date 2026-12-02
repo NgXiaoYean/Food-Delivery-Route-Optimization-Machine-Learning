@@ -1,0 +1,22 @@
+{
+  "arch": "d3qn",
+  "model": "D3QN",
+  "config_id": 4,
+  "lr": 0.001,
+  "gamma": 0.99,
+  "hidden": 256,
+  "weight_decay": 0.001,
+  "dropout": 0.0,
+  "tau": 0.01,
+  "dueling": true,
+  "double": true,
+  "train_and_eval_s": 1524.4,
+  "success_rate": 1.0,
+  "on_time_rate": 0.47,
+  "avg_reward": 30.136200000000002,
+  "std_reward": 13.67330938580708,
+  "avg_steps": 8.664,
+  "route_efficiency": 0.9941428571428571,
+  "avg_delivery_time_min": 29.344,
+  "avg_hotspot_steps": 0.622
+}

@@ -1,0 +1,3 @@
+arch,model,train_seed,map,map_seed,train_time_s,success_rate,on_time_rate,avg_reward,std_reward,avg_steps,route_efficiency,avg_delivery_time_min,avg_hotspot_steps
+dueling,Dueling DQN,3,seen_map_0,0,544.5,1.0,0.498,31.201900000000002,13.033068763341964,8.45,1.0,28.041400000000003,0.416
+dueling,Dueling DQN,3,unseen_map_202,202,544.5,1.0,0.502,31.0411,13.2952185311111,8.45,1.0,28.173,0.456

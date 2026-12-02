@@ -331,9 +331,10 @@ def load_system_resources():
     return train_orders, test_orders, test_meta, catalog_df, policies
 
 
-def simulate_single_episode(policy_fn, test_orders, seed: int, custom_cfg=None):
+def simulate_single_episode(policy_fn, test_orders, seed: int, custom_cfg=None, train_max_km=None):
     hotspot_frac = custom_cfg["hotspot_frac"] if custom_cfg else 0.15
-    train_max_km = float(train_orders["distance_km"].quantile(0.95)) if "train_orders" in globals() else None
+    if train_max_km is None and "train_orders" in globals():
+        train_max_km = float(train_orders["distance_km"].quantile(0.95))
     env = DeliveryEnv(test_orders, hotspot_frac=hotspot_frac, max_km=train_max_km)
     env.reset(seed=seed)
 
@@ -1496,6 +1497,10 @@ with tab_map:
                 ),
                 use_container_width=True,
                 hide_index=True,
+            )
+            st.caption(
+                "Live demo uses the saved single-seed demo checkpoints (e.g. D3QN 30.79). "
+                "Official 5-seed Part A and Part B benchmarks are shown in Data & experiments."
             )
 
 
