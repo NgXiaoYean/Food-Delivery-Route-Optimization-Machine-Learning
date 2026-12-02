@@ -27,6 +27,7 @@ from ui_shared import (answer_card, apply_theme, html_kpi, learn_steps, page_her
 from env_multi import MultiDeliveryEnv
 from pages.multi_pickup_demo import plan_pickup_route
 from pages.multi_trip_setup import prepare_trip
+from compare.multi_route_animation import multi_animation_html
 from multi_route_map import build_map, test_order_locations
 
 RESULT_DIR = BASE_DIR / "d3qn" / "result_multi"
@@ -134,13 +135,15 @@ def rollout(env, policy, seed, setup):
         # D3QN begins at the last restaurant; its clock includes earlier pickup legs.
         env.elapsed_min = pickup["minutes"]
     start, n0 = env.pos, len(env.dests)
-    trail, events, delivered_at, new_order_step, new_order_time = [env.pos], [], {}, None, None
+    trail, moves, events, delivered_at, new_order_step, new_order_time = [env.pos], [], [], {}, None, None
     total = pickup["reward"] if pickup else 0.0
     hot = pickup["hotspots"] if pickup else 0
     done, info = False, {}
     while not done:
         before_flags, before_n = list(env.delivered_flags), len(env.dests)
-        _, rew, term, trunc, info = env.step(int(policy(env)))
+        before_pos = tuple(env.pos)
+        action = int(policy(env))
+        _, rew, term, trunc, info = env.step(action)
         total += rew
         hot += int(env.hotspots[env.pos])
         trail.append(env.pos)
@@ -151,8 +154,20 @@ def rollout(env, policy, seed, setup):
             if a and not b:
                 events.append((env.steps, i))
                 delivered_at[i] = float(env.elapsed_min)
+        feedback = (
+            f"Delivered {info['newly_delivered']} order(s)" if info["newly_delivered"] else
+            "New order arrived" if len(env.dests) > before_n else
+            "Trip stopped at the move limit" if trunc else
+            "Map edge" if env.pos == before_pos else
+            "Traffic jam" if env.hotspots[env.pos] else "Moved to next block"
+        )
+        moves.append({"action": ("Up", "Down", "Left", "Right")[action],
+                      "reward": round(float(rew), 2), "total": round(float(total), 2),
+                      "minutes": round(float(env.elapsed_min), 1), "feedback": feedback,
+                      "delivered_count": int(info["n_delivered"]),
+                      "order_count": int(info["k"])})
         done = term or trunc
-    return dict(trail=trail, start=start, dests=list(env.dests), deadlines=list(env.deadlines), events=events,
+    return dict(trail=trail, moves=moves, start=start, dests=list(env.dests), deadlines=list(env.deadlines), events=events,
                 new_order_step=new_order_step, new_order_time=new_order_time, n_initial=n0,
                 delivered_at=delivered_at, reward=total, hot=hot, info=info,
                 hotspots=env.hotspots.copy(), traffic=env.traffic, weather=env.weather,
@@ -841,26 +856,86 @@ with tab_results:
 # TAB 3: HOW THE AI LEARNS
 # ------------------------------------------------------------------------------
 with tab_learning:
-    section_title("How the AI learns", "How the several-delivery models were trained.")
+    section_title("How the AI learns",
+                  "Watch a saved model serve the orders or custom trip you selected in the sidebar.")
+    st.markdown("### How learning works")
     learn_steps([
         ("Explore", "The rider starts with random moves and visits customers in a random order."),
         ("Get feedback", "Each delivered order earns +50; late minutes, jams and slow moves cost points."),
         ("Improve", "Over 4,000 practice trips it learns which customer to visit first and which blocks to avoid."),
     ])
+    st.markdown("### Watch a saved model")
+    st.caption("The saved model decides the customer route on your selected trip. Restaurant pickups, when "
+               "chosen, use the same separate reference route shown in Try a route. Changing the trip does "
+               "not retrain the model.")
+    replay_models = [name for name in PART_A_MODELS if name in selected_checkpoints]
+    if replay_models:
+        model_col, stage_col = st.columns([1, 2], gap="medium")
+        with model_col:
+            watch_model = st.selectbox("Model", replay_models, key="multi_learning_model",
+                                       index=replay_models.index(validation_leader)
+                                       if validation_leader in replay_models else 0)
+        selected = selected_checkpoints[watch_model]
+        checkpoint_path = Path(selected["path"])
+        completed_episodes = None
+        try:
+            import d3qn_multi as dm
+            _, saved_config = dm.load_model(checkpoint_path)
+            completed_episodes = int(saved_config["episodes"])
+            checkpoint_stage = {"label": "Final saved checkpoint", "episode": completed_episodes,
+                                "training_seed": int(selected["seed"])}
+            with stage_col:
+                st.selectbox("Available training stage",
+                             [f"Final saved checkpoint · {completed_episodes:,} episodes"],
+                             key=f"multi_learning_stage_{watch_model}")
+            replay_env = envs[scen_name]
+            if setup["mode"] == "custom":
+                replay_env = MultiDeliveryEnv(
+                    replay_env.orders, max_km=replay_env.max_km, dynamic=is_dynamic,
+                    map_seed=123 if scen_name == "Unfamiliar traffic map" else 0,
+                    hotspot_frac=setup["hotspot_frac"],
+                )
+            watched = rollout(replay_env, policies[watch_model], int(seed), setup)
+            components.html(multi_animation_html(watch_model, checkpoint_stage, watched),
+                            height=480, scrolling=True)
+            if watched["pickup"] and watched["pickup"]["steps"]:
+                st.caption("The green pickup route was planned by the reference rule before the AI took "
+                           "over. Step count, simulated time and cumulative reward include that pickup.")
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            st.warning(f"This saved model could not be replayed: {exc}")
+    else:
+        st.info("No saved multi-delivery model with validation results is available to replay.")
+
+    st.markdown("### Training progress")
     learning_curve = RESULT_DIR / "stageA_learning_curves.png"
     if learning_curve.exists():
-        st.image(str(learning_curve), caption="Training curves from the design check (Stage A)", width="stretch")
-        st.caption("How to read it: each line is one design. Rising lines mean the rider is earning more "
-                   "reward per trip as practice goes on. This is a separate training run; the results tab "
-                   "has the comparison used to choose the model.")
+        st.image(str(learning_curve), caption="Recorded average training reward from a separate design run",
+                 width="stretch")
+        st.caption("This reward graph is a separate training run, not the four selected model files above. "
+                   "It cannot mark their best validated checkpoint episode.")
     else:
-        st.info("No multi-delivery training curve is saved on this computer.")
-    st.info("These several-delivery runs saved only their final model weights, so you cannot replay "
-            "earlier training stages here. To watch a model improve stage by stage, open "
-            "**One delivery → 3 · How the AI learns**.")
+        st.info("No recorded multi-delivery training-reward curve is saved here.")
+    st.caption("A delivery-success curve was not saved for these multi-delivery runs. "
+               "The per-trip evaluation CSV is validation data, not training progress.")
+
+    st.markdown("### What was saved")
+    st.info("These four models have final weights only. One final model per algorithm was selected "
+            "among training seeds using validation trip completion, then on-time orders, trip time and "
+            "reward. There is no saved earlier or separate best-episode checkpoint to replay.")
+    if replay_models:
+        st.caption(f"{watch_model}: validation-selected seed {int(selected['seed'])}; final checkpoint "
+                   f"after {completed_episodes:,} completed training episodes."
+                   if completed_episodes is not None else
+                   f"{watch_model}: validation-selected seed {int(selected['seed'])}.")
+    with st.expander("What would be needed for earlier training stages?"):
+        st.write("Save model weights and validation results at chosen episode milestones during training, "
+                 "and record delivery success beside reward for every training episode. Then the "
+                 "earlier stages and a success curve can be shown without inventing results.")
+
+    st.markdown("### More details")
     col_one, col_data = st.columns(2)
     with col_one:
-        st.page_link("app.py", label="Watch a model learn (One delivery)", icon="🛵")
+        st.page_link("app.py", label="See one-delivery learning stages", icon="🛵")
     with col_data:
         st.page_link("pages/3_Data_and_Experiments.py",
-                     label="See tuning, ablation and difficult-case studies", icon="🔬")
+                     label="See tuning, test results and difficult cases", icon="🔬")

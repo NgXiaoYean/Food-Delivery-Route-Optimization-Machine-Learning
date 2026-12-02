@@ -1,0 +1,5 @@
+map,map_seed,model,success_rate_mean,success_rate_std,on_time_rate_mean,on_time_rate_std,avg_reward_mean,avg_reward_std,avg_steps_mean,avg_steps_std,route_efficiency_mean,route_efficiency_std,avg_delivery_time_min_mean,avg_delivery_time_min_std,avg_hotspot_steps_mean,avg_hotspot_steps_std
+seen_map_0,0,D3QN,1.0,0.0,0.487,0.005,30.402,0.549,8.456,0.013,1.0,0.001,28.742,0.494,0.635,0.155
+seen_map_0,0,Dueling DQN,1.0,0.0,0.492,0.004,30.936,0.194,8.451,0.002,1.0,0.0,28.292,0.175,0.497,0.058
+unseen_map_202,202,D3QN,1.0,0.0,0.484,0.013,30.658,0.655,8.451,0.002,1.0,0.0,28.54,0.523,0.582,0.158
+unseen_map_202,202,Dueling DQN,1.0,0.0,0.493,0.006,30.983,0.277,8.45,0.0,1.0,0.0,28.267,0.218,0.497,0.067
