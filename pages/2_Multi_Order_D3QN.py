@@ -839,7 +839,7 @@ with tab_results:
     # ---- Trust and limitations, kept together and closed by default ----
     with st.expander("How reliable are these results?"):
         st.markdown(
-            "- **Step 1** uses 3 training seeds, 4,000 training episodes per seed and 500 shared "
+            "- **Step 1** uses 5 training seeds, 4,000 training episodes per seed and 500 shared "
             "**validation** trips per seed. It chooses designs; it is not a final test ranking.\n"
             "- **Step 2** uses 5 seeds and 500 held-out **test** trips per seed in each situation.\n"
             "- **Step 3** compares two five-model teams on the same 500 test trips in each situation. "
@@ -847,8 +847,9 @@ with tab_results:
             "- Orders are split 70/15/15 into training, validation and test. On-time rate counts each "
             "order against a simulated target based on recorded delivery duration, not a real-world "
             "guarantee.\n"
-            "- Multi-restaurant pickup routes use a fixed reference planner before the AI takes over; the "
-            "saved evaluations begin after pickup. All results are simulated, not real road times.")
+            "- Multi-restaurant pickup routes are an **extension demo (not learned by the AI)**: a fixed "
+            "shortest-path routine handles restaurant-to-restaurant pickup legs before the AI takes over; "
+            "all saved evaluations begin after pickup. All results are simulated, not real road times.")
     st.page_link("pages/3_Data_and_Experiments.py",
                  label="See detailed several-delivery experiments", icon="🔬")
 

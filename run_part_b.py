@@ -58,6 +58,14 @@ def print_report() -> None:
          "Run `python d3qn/compare_voting_teams_multi.py --episodes 500`"),
         ("Multi-Order D3QN 2000-Trip Ensemble", BASE_DIR / "d3qn" / "result_multi" / "2000trips_ensemble_summary.csv",
          "Run `python d3qn/ensemble_multi.py --episodes 2000`"),
+        ("Supplementary: Hotspot-Avoiding Greedy", BASE_DIR / "d3qn" / "result_multi" / "hotspot_greedy_comparison.csv",
+         "Run `python d3qn/supplementary_checks_multi.py`"),
+        ("Supplementary: Mixed vs 3-Seed D3QN Team", BASE_DIR / "d3qn" / "result_multi" / "mixed_ensemble_summary.csv",
+         "Run `python d3qn/supplementary_checks_multi.py`"),
+        ("Supplementary: Failed-Trip Diagnosis", BASE_DIR / "d3qn" / "result_multi" / "failed_trips_diagnosis.csv",
+         "Run `python d3qn/supplementary_checks_multi.py`"),
+        ("Supplementary: Part A Welch t-Test", BASE_DIR / "d3qn" / "result_multi" / "part_a_welch_test.csv",
+         "Run `python d3qn/supplementary_checks_multi.py`"),
     ]
     for title, path, hint in checks:
         print(f"\n[{title}]")
@@ -99,6 +107,7 @@ def main() -> None:
             _run([sys.executable, "d3qn/ablation_multi.py"])
             _run([sys.executable, "d3qn/robustness_multi.py"])
             _run([sys.executable, "d3qn/error_analysis_multi.py"])
+            _run([sys.executable, "d3qn/supplementary_checks_multi.py"])
             print_report()
     except (FileNotFoundError, subprocess.CalledProcessError) as exc:
         print(f"[ERROR] Part B failed: {exc}", file=sys.stderr)
