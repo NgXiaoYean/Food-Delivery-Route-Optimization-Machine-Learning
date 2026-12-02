@@ -1,0 +1,4 @@
+scenario,train_seed,success_rate,orders_delivered_rate,on_time_order_rate,avg_reward,std_reward,avg_steps,avg_trip_time_min,avg_late_min,avg_hotspot_steps
+normal test,3,1.0,1.0,0.41694915254237286,54.4117,25.507584913315494,12.18,42.1782,20.611399999999996,1.028
+new order mid-trip,3,1.0,1.0,0.38176197836166925,74.1139,32.6941391045857,18.298,63.2054,39.247,1.642
+unseen hotspot map,3,1.0,1.0,0.41694915254237286,55.1578,25.015196964245554,12.172,41.5286,19.964799999999997,0.818
