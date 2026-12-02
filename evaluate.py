@@ -351,7 +351,7 @@ if __name__ == "__main__":
     table = pd.DataFrame(results)
     table.insert(1, "stage", table["agent"].map(STAGE_BY_AGENT).fillna("Appendix"))
     print("\n" + "=" * 95)
-    print("HISTORICAL SINGLE-SEED BENCHMARK (500 UNSEEN ZOMATO TEST ORDERS)")
+    print("SINGLE-SEED REFERENCE & APP DEMO BENCHMARK (500 ZOMATO TEST ORDERS)")
     print("=" * 95)
     print(table.round(3).to_string(index=False))
 
