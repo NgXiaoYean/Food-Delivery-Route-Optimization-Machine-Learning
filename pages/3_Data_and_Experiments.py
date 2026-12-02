@@ -160,14 +160,30 @@ with st.expander("🗺️ Historical app planner study · 45-minute target (sepa
     else:
         st.info("The saved historical 45-minute app results are not available on this computer.")
 
+single_part_b_summary = BASE_DIR / "d3qn" / "result_single" / "final_test_summary.csv"
+single_part_b_paired = BASE_DIR / "d3qn" / "result_single" / "paired.csv"
+with st.expander("⚖️ Part B: one-delivery equal tuning (Dueling DQN vs D3QN, 5 seeds)"):
+    st.caption(
+        "Official single-order Part B benchmark: both shortlisted models use the same 8-config "
+        "random search, validation-only selection (seeds 1000–1499), and 5-seed final test "
+        "(seeds 0–499 on seen map 0 and unseen map 202)."
+    )
+    if single_part_b_summary.exists():
+        st.dataframe(pd.read_csv(single_part_b_summary).round(3), width="stretch", hide_index=True)
+        if single_part_b_paired.exists():
+            st.markdown("**Paired bootstrap (D3QN minus Dueling DQN, 5,000 resamples)**")
+            st.dataframe(pd.read_csv(single_part_b_paired), width="stretch", hide_index=True)
+    else:
+        st.info("Official single-order Part B results have not been saved yet.")
+
 master_csv = RESULT_DIR / "master_all_models_results.csv"
 fallback_csv = DQN_RESULT_DIR / "results.csv"
 benchmark_csv = master_csv if master_csv.exists() else fallback_csv
 benchmark_image = RESULT_DIR / "master_comparison_chart.png"
-with st.expander("📊 Historical one-delivery planner study (separate experiment)"):
+with st.expander("📊 Historical one-delivery planner study (single-seed demo checkpoints)"):
     st.caption(
-        "This older saved study uses different model checkpoints and an 80/20 order split, "
-        "so its scores must not be ranked beside the controlled five-model Part A results above. "
+        "This older single-seed study uses the legacy demo checkpoints loaded by app.py (e.g., D3QN 30.79), "
+        "so its scores must not be ranked beside the controlled five-model Part A or five-seed Part B results above. "
         "Its on-time rate compares simulated minutes with each order's recorded duration. "
         "The 45-minute app benchmark above uses another target, so their percentages should "
         "not be compared directly."
