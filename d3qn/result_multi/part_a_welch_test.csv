@@ -1,17 +1,17 @@
-comparison,metric,d3qn_mean,d3qn_std,other_mean,other_std,mean_diff,welch_t,approx_p,n_seeds
-D3QN minus Q-Learning,reward,32.63,0.2929,-45.3783,24.6816,78.0084,7.067,0.0,5
-D3QN minus Q-Learning,delivered,1.0,0.0,0.578,0.1404,0.422,6.722,0.0,5
-D3QN minus Q-Learning,on_time,0.576,0.0022,0.262,0.0649,0.314,10.818,0.0,5
-D3QN minus Q-Learning,hotspot_steps,0.45,0.0882,3.154,1.6182,-2.704,-3.731,0.0002,5
-D3QN minus DQN,reward,32.63,0.2929,32.1324,0.7573,0.4977,1.371,0.1705,5
-D3QN minus DQN,delivered,1.0,0.0,0.998,0.0045,0.002,1.0,0.3173,5
-D3QN minus DQN,on_time,0.576,0.0022,0.575,0.0035,0.001,0.535,0.593,5
-D3QN minus DQN,hotspot_steps,0.45,0.0882,0.469,0.0696,-0.019,-0.378,0.7054,5
-D3QN minus Double DQN,reward,32.63,0.2929,32.2269,0.3548,0.4031,1.959,0.0501,5
+comparison,metric,d3qn_mean,d3qn_std,other_mean,other_std,mean_diff,welch_t,welch_p,n_seeds
+D3QN minus Q-Learning,reward,32.63,0.2929,-45.3783,24.6816,78.0084,7.067,0.0021,5
+D3QN minus Q-Learning,delivered,1.0,0.0,0.578,0.1404,0.422,6.722,0.0026,5
+D3QN minus Q-Learning,on_time,0.576,0.0022,0.262,0.0649,0.314,10.818,0.0004,5
+D3QN minus Q-Learning,hotspot_steps,0.45,0.0882,3.154,1.6182,-2.704,-3.731,0.0201,5
+D3QN minus DQN,reward,32.63,0.2929,32.1324,0.7573,0.4977,1.371,0.227,5
+D3QN minus DQN,delivered,1.0,0.0,0.998,0.0045,0.002,1.0,0.3739,5
+D3QN minus DQN,on_time,0.576,0.0022,0.575,0.0035,0.001,0.535,0.6101,5
+D3QN minus DQN,hotspot_steps,0.45,0.0882,0.469,0.0696,-0.019,-0.378,0.7158,5
+D3QN minus Double DQN,reward,32.63,0.2929,32.2269,0.3548,0.4031,1.959,0.087,5
 D3QN minus Double DQN,delivered,1.0,0.0,1.0,0.0,0.0,0.0,1.0,5
-D3QN minus Double DQN,on_time,0.576,0.0022,0.566,0.0055,0.01,3.78,0.0002,5
-D3QN minus Double DQN,hotspot_steps,0.45,0.0882,0.516,0.0401,-0.066,-1.523,0.1278,5
-D3QN minus Dueling DQN,reward,32.63,0.2929,32.6997,0.2466,-0.0696,-0.407,0.6842,5
+D3QN minus Double DQN,on_time,0.576,0.0022,0.566,0.0055,0.01,3.78,0.0116,5
+D3QN minus Double DQN,hotspot_steps,0.45,0.0882,0.516,0.0401,-0.066,-1.523,0.1823,5
+D3QN minus Dueling DQN,reward,32.63,0.2929,32.6997,0.2466,-0.0696,-0.407,0.6952,5
 D3QN minus Dueling DQN,delivered,1.0,0.0,1.0,0.0,0.0,0.0,1.0,5
-D3QN minus Dueling DQN,on_time,0.576,0.0022,0.577,0.0045,-0.001,-0.447,0.6547,5
-D3QN minus Dueling DQN,hotspot_steps,0.45,0.0882,0.405,0.0472,0.045,1.006,0.3146,5
+D3QN minus Dueling DQN,on_time,0.576,0.0022,0.577,0.0045,-0.001,-0.447,0.6707,5
+D3QN minus Dueling DQN,hotspot_steps,0.45,0.0882,0.405,0.0472,0.045,1.006,0.3527,5
