@@ -21,7 +21,6 @@ import matplotlib.patches as patches
 import numpy as np
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 from env import DeliveryEnv, TRAFFIC_MAP, WEATHER_MAP, haversine_km, load_orders
 from shared import split_orders
 from ui_shared import (answer_card, apply_theme, html_kpi, learn_steps, page_hero,
@@ -174,7 +173,7 @@ def parse_order_minutes(time_str: str) -> int:
 
 def load_orders_with_metadata(csv_path: Path) -> pd.DataFrame:
     df = pd.read_csv(csv_path)
-    for c in df.select_dtypes(include="object").columns:
+    for c in df.select_dtypes(include=["object", "str"]).columns:
         df[c] = df[c].astype(str).str.strip()
 
     df["traffic"] = df["Road_traffic_density"].map(TRAFFIC_MAP)
@@ -397,9 +396,10 @@ def build_real_order_batch(
     test_orders: pd.DataFrame,
     include_pickup_leg: bool = True,
     radius_km: float = 2.5,
+    custom_cfg: dict = None,
 ):
-    """Group real Zomato orders from the same city within a ~2.5 km restaurant radius,
-    optimize the drop-off sequence under the 45-minute SLA window, and compute total batch metrics."""
+    """Group nearby dataset orders, or illustrative stops for a custom trip,
+    then estimate the drop-off sequence under the 45-minute target."""
     letters = ["A", "B", "C"]
     batch_orders = [
         {
@@ -416,10 +416,10 @@ def build_real_order_batch(
     ]
 
     if n_deliveries > 1:
-        city_df = test_meta[
+        city_df = (test_meta[
             (test_meta["city_name"] == primary_order["city"])
             & (test_meta["ID"] != primary_order["order_id"])
-        ].copy()
+        ].copy() if not custom_cfg else pd.DataFrame())
 
         if not city_df.empty:
             city_df["rest_dist_km"] = haversine_km(
@@ -438,7 +438,9 @@ def build_real_order_batch(
 
         for idx in range(1, n_deliveries):
             tag = letters[idx]
-            sub_sim = simulate_single_episode(policy_fn, test_orders, int(primary_order["seed"]) + idx * 19)
+            sub_sim = simulate_single_episode(
+                policy_fn, test_orders, int(primary_order["seed"]) + idx * 19, custom_cfg
+            )
             if idx <= len(nearby):
                 r_row = nearby.iloc[idx - 1]
                 r_lat = float(r_row["Restaurant_latitude"]) if diff_restaurants else float(primary_order["rest_lat"])
@@ -753,6 +755,8 @@ def build_route_map(
 ):
     first_sim = sims[primary_model]
     env = first_sim["env"]
+    custom_map = order_meta["order_id"] == "Custom A"
+    first_order_label = "Custom trip" if custom_map else f"Order #{order_meta['order_id']}"
     sr, sc = first_sim["start"]
     dr, dc = first_sim["dest"]
 
@@ -821,12 +825,12 @@ def build_route_map(
             weight=3.8,
             opacity=0.88,
             dash_array="6, 6",
-            tooltip=f"Rider Dispatch -> Pickup Rest A (Order #{order_meta['order_id']})",
+            tooltip=f"Rider Dispatch -> Pickup Rest A ({first_order_label})",
         ).add_to(m)
 
         folium.Marker(
             location=[rider_lat, rider_lon],
-            tooltip=f"Rider Origin | Dispatched for Order #{order_meta['order_id']} (t = 0.0 min)",
+            tooltip=f"Rider Origin | Dispatched for {first_order_label} (t = 0.0 min)",
             icon=make_pin_icon("🛵", "Rider", "#EA580C", "#9A3412"),
         ).add_to(m)
 
@@ -853,7 +857,8 @@ def build_route_map(
             folium.Marker(
                 location=[r_lat, r_lon],
                 tooltip=(
-                    f"Pickup Rest {bo['tag']} | Order #{bo['order_id']} ({bo['order_type']}) | "
+                    f"Pickup Rest {bo['tag']} | "
+                    f"{'Custom order' if custom_map else 'Order #' + str(bo['order_id'])} | "
                     f"Pickup ETA: +{bo['pickup_min']} min"
                 ),
                 icon=make_pin_icon("🏪", f"Pickup {bo['tag']}", "#15803D", "#14532D"),
@@ -905,7 +910,9 @@ def build_route_map(
             weight=weight,
             opacity=0.92 if is_primary else 1.0,
             dash_array=dash,
-            tooltip=f"{model_name} -> Cust {first_drop['tag']} (Order #{first_drop['order_id']}): {sim['minutes']} min",
+            tooltip=(f"{model_name} -> Cust {first_drop['tag']} "
+                     f"({'Custom trip' if custom_map else 'Order #' + str(first_drop['order_id'])}): "
+                     f"{sim['minutes']} min"),
         ).add_to(m)
 
     # Chained customer drop-offs (Dropoff Cust A -> Dropoff Cust B -> Dropoff Cust C)
@@ -926,7 +933,8 @@ def build_route_map(
                 opacity=0.9,
                 tooltip=(
                     f"Dropoff Leg: Cust {dropoff_sequence[d_idx - 1]['tag']} -> Cust {d_stop['tag']} "
-                    f"(Order #{d_stop['order_id']}, ETA: +{d_stop['dropoff_min']}m)"
+                    f"({'Custom order' if custom_map else 'Order #' + str(d_stop['order_id'])}, "
+                    f"ETA: +{d_stop['dropoff_min']}m)"
                 ),
             ).add_to(m)
             prev_lat, prev_lon = s_lat, s_lon
@@ -936,7 +944,7 @@ def build_route_map(
     folium.Marker(
         location=[rest_lat, rest_lon],
         tooltip=(
-            f"Pickup Rest A | Order #{order_meta['order_id']} ({order_meta['order_type']}) | "
+            f"Pickup Rest A | {first_order_label} | "
             f"City: {order_meta['city']} | Pickup ETA: +0.0 min"
         ),
         icon=make_pin_icon("🏪", rest_a_label, "#15803D", "#14532D"),
@@ -948,7 +956,7 @@ def build_route_map(
             if len(dropoff_sequence) == 1 and not first_sim["delivered"]:
                 folium.Marker(
                     location=[d_stop["cust_lat"], d_stop["cust_lon"]],
-                    tooltip=f"Customer for order #{d_stop['order_id']} — not reached",
+                    tooltip=f"Customer for {'custom trip' if custom_map else 'order #' + str(d_stop['order_id'])} — not reached",
                     icon=make_pin_icon("🏠", "Customer · not reached", "#DC2626", "#7F1D1D"),
                 ).add_to(m)
                 continue
@@ -958,7 +966,8 @@ def build_route_map(
             folium.Marker(
                 location=[d_stop["cust_lat"], d_stop["cust_lon"]],
                 tooltip=(
-                    f"Dropoff Cust {d_stop['tag']} | Order #{d_stop['order_id']} | "
+                    f"Dropoff Cust {d_stop['tag']} | "
+                    f"{'Custom order' if custom_map else 'Order #' + str(d_stop['order_id'])} | "
                     f"ETA: +{d_stop['dropoff_min']} min (Wait: {d_stop['wait_min']}m — {sla_txt})"
                 ),
                 icon=make_pin_icon("🏠", f"Drop-off {d_stop['tag']} · {d_stop['dropoff_min']:.0f} min", bg_c, bd_c),
@@ -1266,6 +1275,20 @@ tab_map, tab_compare, tab_learning = st.tabs([
 # ------------------------------------------------------------------------------
 with tab_map:
     order_meta = catalog_df.loc[catalog_df["seed"] == int(selected_seed)].iloc[0].to_dict()
+    if use_custom:
+        # Use the sample city's streets as a backdrop, but place the customer from
+        # the chosen grid trip. No sample-order ID or rider metadata describes it.
+        order_meta = dict(order_meta)
+        sr, sc = custom_cfg["start"]
+        dr, dc = custom_cfg["dest"]
+        order_meta["cust_lat"] = order_meta["rest_lat"] - (dr - sr) * 0.002
+        order_meta["cust_lon"] = order_meta["rest_lon"] + (dc - sc) * 0.002
+        order_meta["distance_km"] = float(haversine_km(
+            order_meta["rest_lat"], order_meta["rest_lon"],
+            order_meta["cust_lat"], order_meta["cust_lon"],
+        ))
+        order_meta["order_id"] = "Custom A"
+        order_meta["order_type"] = "Custom trip"
 
     if match_dataset:
         n_deliveries = int(np.clip(order_meta.get("multi_count", 1), 1, 3))
@@ -1297,6 +1320,7 @@ with tab_map:
             all_policies[primary_model],
             test_orders,
             include_pickup_leg=include_pickup_leg,
+            custom_cfg=custom_cfg if use_custom else None,
         )
 
     time_saved = round(baseline_sim["minutes"] - primary_sim["minutes"], 1)
@@ -1332,9 +1356,10 @@ with tab_map:
         f"📍 {place}",
         f"{TRAFFIC_ICONS[env_ref.traffic]} {traffic_lbl} traffic",
         f"{WEATHER_ICONS[env_ref.weather]} {weather_lbl}",
-        f"🏍️ {order_meta['vehicle_type']}",
         f"🤖 {model_label(primary_model)}",
     ]
+    if not use_custom:
+        chips.insert(-1, f"🏍️ {order_meta['vehicle_type']}")
     st.markdown(
         '<div class="chips">' + "".join(f'<span class="chip">{c}</span>' for c in chips) + "</div>",
         unsafe_allow_html=True,
@@ -1398,8 +1423,8 @@ with tab_map:
             st.markdown(
                 '<div class="note warm"><span class="note-icon">🧪</span><div><b>Custom scenario.</b> '
                 "The route, times and on-time result come from your traffic, weather and trip settings. "
-                f"The street map borrows the locations of a sample real order (#{order_meta['order_id']}) "
-                "only to illustrate the route, so the pins don't move when you change the trip length."
+                "The restaurant is placed on a sample city street map; the customer pin moves "
+                "with your selected grid trip. These map positions are illustrative, not dataset orders."
                 "</div></div>",
                 unsafe_allow_html=True,
             )
@@ -1412,13 +1437,14 @@ with tab_map:
             batch_orders=batch_orders,
             dropoff_sequence=dropoff_sequence,
             diff_restaurants=diff_restaurants,
-            rider_start=pick_rider_start(order_meta, test_meta),
+            rider_start=None if use_custom else pick_rider_start(order_meta, test_meta),
         )
-        components.html(fmap.get_root().render(), height=500)
+        st.iframe(fmap.get_root().render(), height=500)
         st.markdown(
             '<div class="real-sim">'
-            '<span><span class="tag real">Real</span>Sample restaurant and customer locations</span>'
-            '<span><span class="tag sim">Simulated</span>Grid route, traffic jams and travel time</span>'
+            + ('<span><span class="tag sim">Illustrative</span>Custom restaurant and customer positions</span>'
+               if use_custom else '<span><span class="tag real">Real</span>Sample restaurant and customer locations</span>')
+            + '<span><span class="tag sim">Simulated</span>Grid route, traffic jams and travel time</span>'
             "<span>ℹ️ The AI plans on a 10×10 grid of city blocks, which is fitted onto the real roads to draw the route.</span>"
             "</div>",
             unsafe_allow_html=True,
@@ -1436,12 +1462,14 @@ with tab_map:
             )
 
         if include_pickup_leg:
-            add_stop("rider", "🛵", "Rider sets off", f"Starting in {order_meta['city']}", 0.0)
+            add_stop("rider", "🛵", "Rider sets off",
+                     "Custom trip" if use_custom else f"Starting in {order_meta['city']}", 0.0)
 
         if diff_restaurants or n_deliveries == 1:
             for bo in batch_orders:
                 add_stop("store", "🏪", f"Pick up order {bo['tag']}",
-                         f"#{bo['order_id']} · {bo['order_type']}", bo["pickup_min"])
+                         "Custom order" if use_custom else f"#{bo['order_id']} · {bo['order_type']}",
+                         bo["pickup_min"])
         else:
             ids = ", ".join(b["tag"] for b in batch_orders)
             add_stop("store", "🏪", f"Pick up orders {ids}", "All from the same restaurant", 0.0)
@@ -1460,11 +1488,10 @@ with tab_map:
                 add_stop("home", "🏠", f"Deliver order {d_stop['tag']}",
                          f"Food in transit {d_stop['wait_min']:.0f} min", d_stop["dropoff_min"], pill)
 
-        facts = [
-            ("Order", f"#{order_meta['order_id']}"),
-            ("Rider rating", f"⭐ {order_meta['rider_rating']:.1f}"),
-            ("Delivery promise", f"≤ {SLA_LIMIT_MIN:.0f} min after pickup"),
-        ]
+        facts = [("Delivery promise", f"≤ {SLA_LIMIT_MIN:.0f} min after pickup")]
+        if not use_custom:
+            facts[:0] = [("Order", f"#{order_meta['order_id']}"),
+                         ("Rider rating", f"⭐ {order_meta['rider_rating']:.1f}")]
         facts_html = "".join(f'<div class="fact"><span>{k}</span><span>{v}</span></div>' for k, v in facts)
 
         st.markdown(
@@ -1859,8 +1886,7 @@ with tab_learning:
             chosen_stage = stages[stage_labels.index(chosen_label)]
             try:
                 selected_route = replay(cached_demo_policy(chosen_model, chosen_stage), test_orders, primary_sim)
-                components.html(animation_html(chosen_model, chosen_stage, selected_route),
-                                height=480, scrolling=True)
+                st.iframe(animation_html(chosen_model, chosen_stage, selected_route), height=480)
             except (ImportError, FileNotFoundError, ValueError, RuntimeError) as exc:
                 st.warning(f"This training stage could not be replayed: {exc}")
 

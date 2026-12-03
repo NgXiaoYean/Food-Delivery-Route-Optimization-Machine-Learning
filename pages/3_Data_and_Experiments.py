@@ -329,8 +329,9 @@ with st.expander("📦 How did the tuned D3QN voting team compare with its refer
             "D3QN ensemble": "D3QN ensemble",
         })
         shown = shown[["scenario", "model", "success_rate", "on_time_order_rate", "avg_trip_time_min"]]
-        shown.columns = ["Situation", "Planner", "Trips completed", "Orders on time", "Avg trip (min)"]
-        st.dataframe(shown.round(2), width="stretch", hide_index=True)
+        shown.columns = ["Situation", "Planner", "Trips completed (%)", "Orders on time (%)", "Avg trip (min)"]
+        shown[["Trips completed (%)", "Orders on time (%)"]] *= 100
+        st.dataframe(shown.round(1), width="stretch", hide_index=True)
     if multi_chart.exists():
         st.image(str(multi_chart), width="stretch")
     if not multi_summary.exists() and not multi_chart.exists():

@@ -20,7 +20,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
 from ui_shared import (answer_card, apply_theme, html_kpi, learn_steps, page_hero,
                        section_title, sidebar_header, step_head)
@@ -479,7 +478,7 @@ with tab_trip:
         if ref["pickup"] and len(ref["pickup"]["restaurants"]) > 1:
             st.info(
                 f"Restaurant pickups take {ref['pickup']['minutes']:.1f} simulated minutes. "
-                "A simple fastest-time rule plans each pickup leg; D3QN plans customer deliveries "
+                f"A simple fastest-time rule plans each pickup leg; {label(primary)} plans customer deliveries "
                 "from the last restaurant. Total trip time, jam count, score and delivery targets include pickup travel. "
                 "Waiting at restaurants is not modelled, and the AI was not retrained to choose pickups."
             )
@@ -490,7 +489,7 @@ with tab_trip:
             try:
                 locations = map_order_locations() if setup["mode"] == "dataset" else pd.DataFrame()
                 map_html, map_caption = build_map(runs, primary, setup, locations)
-                components.html(map_html, height=500, scrolling=False)
+                st.iframe(map_html, height=500)
                 st.markdown(
                     '<div class="real-sim">'
                     '<span><span class="tag real">Real</span>Street-map background</span>'
@@ -763,7 +762,7 @@ with tab_results:
                                            ("Dueling DQN voting team", "D3QN voting team", "Greedy", "Planner"))
         answer_card(
             "Answer",
-            "D3QN voting team · small edge",
+            "Voting teams tied on normal trips",
             f"On 500 shared normal test trips, the Dueling DQN voting team got "
             f"{dueling['on_time_order_rate'] * 100:.1f}% of orders on time and the D3QN voting team "
             f"got {d3qn['on_time_order_rate'] * 100:.1f}%. They completed "
@@ -897,8 +896,7 @@ with tab_learning:
                     hotspot_frac=setup["hotspot_frac"],
                 )
             watched = rollout(replay_env, policies[watch_model], int(seed), setup)
-            components.html(multi_animation_html(watch_model, checkpoint_stage, watched),
-                            height=480, scrolling=True)
+            st.iframe(multi_animation_html(watch_model, checkpoint_stage, watched), height=480)
             if watched["pickup"] and watched["pickup"]["steps"]:
                 st.caption("The green pickup route was planned by the reference rule before the AI took "
                            "over. Step count, simulated time and cumulative reward include that pickup.")
@@ -909,15 +907,15 @@ with tab_learning:
 
     st.markdown("### Training progress")
     learning_curve = RESULT_DIR / "stageA_learning_curves.png"
+    st.info("Training reward and delivery success were not recorded for the four selected final "
+            "checkpoints, so their learning curves cannot be shown here.")
     if learning_curve.exists():
-        st.image(str(learning_curve), caption="Recorded average training reward from a separate design run",
-                 width="stretch")
-        st.caption("This reward graph is a separate training run, not the four selected model files above. "
-                   "It cannot mark their best validated checkpoint episode.")
-    else:
-        st.info("No recorded multi-delivery training-reward curve is saved here.")
-    st.caption("A delivery-success curve was not saved for these multi-delivery runs. "
-               "The per-trip evaluation CSV is validation data, not training progress.")
+        with st.expander("See a separate design-run reward curve"):
+            st.image(str(learning_curve), caption="Recorded average reward from a different design run",
+                     width="stretch")
+            st.caption("This curve is not from the four selected model files above. It cannot mark "
+                       "their best checkpoint episode. Per-trip evaluation CSVs are validation "
+                       "results, not training-progress records.")
 
     st.markdown("### What was saved")
     st.info("These four models have final weights only. One final model per algorithm was selected "
