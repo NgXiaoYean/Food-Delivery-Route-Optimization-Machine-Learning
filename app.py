@@ -12,21 +12,16 @@ from itertools import permutations
 from pathlib import Path
 import json
 import re
-import time
 import urllib.request
 import altair as alt
 import folium
-import matplotlib.pyplot as plt
-import matplotlib.patches as patches
 import numpy as np
 import pandas as pd
 import streamlit as st
 from env import DeliveryEnv, TRAFFIC_MAP, WEATHER_MAP, haversine_km, load_orders
-from shared import split_orders
+from shared import split_orders, split_orders_single_3way
 from ui_shared import (answer_card, apply_theme, html_kpi, learn_steps, page_hero,
                        sidebar_header, step_head)
-from shared import split_orders, split_orders_single_3way
-from ui_shared import apply_theme, html_kpi, page_hero, route_tabs, sidebar_header, step_head
 from evaluate import (
     greedy_policy,
     make_cross_algorithm_ensemble,
@@ -303,7 +298,6 @@ def load_system_resources():
         policies["Double DQN"] = dqn_policy_v3(tuned_ddqn)
     if d3qn_net is not None:
         try:
-            from d3qn.d3qn_pipeline import make_d3qn_policy
             policies["Dueling Double DQN (D3QN)"] = make_d3qn_policy(d3qn_net)
         except Exception:
             policies["Dueling Double DQN (D3QN)"] = dqn_policy_v3(d3qn_net)
@@ -316,7 +310,6 @@ def load_system_resources():
         if best_stage and (BASE_DIR / "compare" / "checkpoints" / best_stage["file"]).is_file():
             policies["Dueling DQN"] = load_policy("Dueling DQN", best_stage)
     if ql_agent is not None:
-        from q_learning.q_learning_pipeline import make_ql_policy
         policies["Tabular Q-Learning"] = make_ql_policy(ql_agent)
     if ql_agent is not None and m2 is not None and m3 is not None and d3qn_net is not None:
         policies["Ensemble (QL + DQN + D3QN)"] = make_cross_algorithm_ensemble(
@@ -578,50 +571,6 @@ def build_real_order_batch(
         "all_compliant": all(d["sla_compliant"] for d in dropoff_sequence),
     }
     return batch_orders, dropoff_sequence, pd.DataFrame(sla_rows), batch_summary
-
-
-@st.cache_data(show_spinner=False)
-def run_validation_benchmark(n_episodes: int = 100):
-    _, test_orders, _, _, all_policies = load_system_resources()
-
-    greedy_times = []
-    for ep in range(n_episodes):
-        sim_g = simulate_single_episode(greedy_policy, test_orders, ep)
-        greedy_times.append(sim_g["minutes"])
-    mean_greedy_time = float(np.mean(greedy_times))
-
-    rows = []
-    for name, policy_fn in all_policies.items():
-        t0 = time.perf_counter()
-        successes, sla_ok, zomato_sla_ok = 0, 0, 0
-        min_list, rew_list, hot_hits = [], [], []
-        for ep in range(n_episodes):
-            s = simulate_single_episode(policy_fn, test_orders, ep)
-            successes += int(s["delivered"])
-            sla_ok += int(s["sla_compliant"])
-            zomato_sla_ok += int(s["on_time"])
-            min_list.append(s["minutes"])
-            rew_list.append(s["reward"])
-            hot_hits.append(s["hotspot_hits"])
-        elapsed_ms = ((time.perf_counter() - t0) * 1000.0) / max(1, n_episodes)
-
-        mean_min = float(np.mean(min_list))
-        time_saved_min = mean_greedy_time - mean_min
-        dist_saved_pct = ((mean_greedy_time - mean_min) / max(1.0, mean_greedy_time)) * 100.0
-
-        rows.append({
-            "Algorithm": name,
-            "Delivery Rate": f"{(successes / n_episodes) * 100:.1f}%",
-            "SLA Adherence (<=45m)": f"{(sla_ok / n_episodes) * 100:.1f}%",
-            "Benchmark Time Proxy": f"{(zomato_sla_ok / n_episodes) * 100:.1f}%",
-            "Avg Duration (min)": round(mean_min, 2),
-            "Time Saved vs. Direct (min)": f"{time_saved_min:+.2f}",
-            "Distance/Cost Saved (%)": f"{dist_saved_pct:+.1f}%",
-            "Heavy Traffic Hit": round(float(np.mean(hot_hits)), 2),
-            "Compute Time (ms/order)": round(elapsed_ms, 2),
-            "Avg RL Reward": round(float(np.mean(rew_list)), 2),
-        })
-    return pd.DataFrame(rows)
 
 
 def grid_to_gps_mapper(start_rc, dest_rc, rest_lat, rest_lon, cust_lat, cust_lon):
@@ -1068,46 +1017,6 @@ def build_route_map(
     """
     m.get_root().html.add_child(folium.Element(leaflet_legend_and_snap_js))
     return m
-
-
-def draw_grid_diagnostic(sim_data, title: str):
-    env = sim_data["env"]
-    n = env.n
-    fig, ax = plt.subplots(figsize=(3.8, 3.8), dpi=110)
-
-    for r in range(n):
-        for c in range(n):
-            is_hot = env.hotspots[r, c]
-            face = "#FEE2E2" if is_hot else "#F8FAFC"
-            edge = "#FCA5A5" if is_hot else "#E2E8F0"
-            ax.add_patch(
-                patches.Rectangle((c - 0.5, r - 0.5), 1, 1, facecolor=face, edgecolor=edge, linewidth=0.8)
-            )
-            if is_hot:
-                ax.text(c, r, "×", ha="center", va="center", color="#B91C1C", fontsize=9, alpha=0.65)
-
-    path = sim_data["path"]
-    if len(path) > 1:
-        rows = [p[0] for p in path]
-        cols = [p[1] for p in path]
-        color = "#2563EB" if sim_data["delivered"] else "#DC2626"
-        ax.plot(cols, rows, color=color, linewidth=2.2, marker="o", markersize=3.5, alpha=0.9)
-
-    sr, sc = sim_data["start"]
-    dr, dc = sim_data["dest"]
-    ax.scatter([sc], [sr], c="#15803D", s=140, marker="s", zorder=5)
-    ax.scatter([dc], [dr], c="#1D4ED8", s=150, marker="D", zorder=6)
-    ax.text(sc, sr, "R", ha="center", va="center", color="white", fontsize=7, fontweight="bold", zorder=7)
-    ax.text(dc, dr, "C", ha="center", va="center", color="white", fontsize=7, fontweight="bold", zorder=7)
-
-    ax.set_title(f"{title}\n{sim_data['minutes']} min | {sim_data['steps']} steps", fontsize=8.5, fontweight="bold")
-    ax.set_xlim(-0.5, n - 0.5)
-    ax.set_ylim(n - 0.5, -0.5)
-    ax.set_xticks(range(n))
-    ax.set_yticks(range(n))
-    ax.tick_params(labelsize=7)
-    plt.tight_layout()
-    return fig
 
 
 # ==============================================================================

@@ -36,7 +36,7 @@ def haversine_km(lat1, lon1, lat2, lon2):
 def load_orders(csv_path):
     """Load + clean the dataset into the columns the environment needs."""
     df = pd.read_csv(csv_path)
-    for c in df.select_dtypes(include=["object", "str"]).columns:
+    for c in df.select_dtypes(include=["object", "string"]).columns:
         df[c] = df[c].astype(str).str.strip()
 
     df["traffic"] = df["Road_traffic_density"].map(TRAFFIC_MAP)

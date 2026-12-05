@@ -26,10 +26,6 @@ data/zomato_dataset.csv
 !d3qn/result/*.pt
 !d3qn/result/*.csv
 !d3qn/result/*.png
-!d3qn/result_single/final_test.csv
-!d3qn/result_single/final_test_summary.csv
-!d3qn/result_single/search_val.csv
-!d3qn/result_single/paired.csv
 !d3qn/result_multi/*.pt
 !d3qn/result_multi/*.csv
 !d3qn/result_multi/*.png

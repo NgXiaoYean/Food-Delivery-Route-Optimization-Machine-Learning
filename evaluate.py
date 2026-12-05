@@ -362,7 +362,6 @@ if __name__ == "__main__":
 
     map_dict = {"Greedy (Baseline)": greedy_policy}
     if ql_best_agent is not None:
-        from q_learning.q_learning_pipeline import make_ql_policy
         map_dict["1. Q-Learning (Tuned)"] = make_ql_policy(ql_best_agent)
     if net_v2 is not None:
         map_dict["2. DQN v2"] = dqn_policy_v2(net_v2)

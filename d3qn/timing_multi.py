@@ -12,7 +12,7 @@ import argparse, sys, time
 from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR)); sys.path.insert(0, str(BASE_DIR / "d3qn"))
-import numpy as np, pandas as pd, torch
+import pandas as pd, torch
 import d3qn_multi as dm
 from ensemble_multi import make_ensemble_policy
 from env_multi import greedy_policy_multi, planner_policy_multi
