@@ -1,5 +1,0 @@
-{
-  "validation_winner": "D3QN",
-  "criterion": "mean delivery success, then on-time rate, then reward across seeds; fixed before test",
-  "warning": "This is a controlled architecture comparison, not the app's saved model selection."
-}

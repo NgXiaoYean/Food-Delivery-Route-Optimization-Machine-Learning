@@ -272,11 +272,6 @@ def html_kpi(icon: str, label: str, value: str, sub: str = "", tone: str = "", t
     )
 
 
-def route_tabs():
-    """The two route pages use the same navigation labels and ordering."""
-    return st.tabs(["🗺️  1 · Try a route", "📊  2 · Compare results"])
-
-
 def step_head(num: int, text: str) -> None:
     st.markdown(f'<div class="step-head"><span class="step-num">{num}</span>{text}</div>', unsafe_allow_html=True)
 
