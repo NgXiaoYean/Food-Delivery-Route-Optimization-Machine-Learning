@@ -26,10 +26,12 @@ import torch
 from torch import nn
 
 from dqn.dqn_v2 import ReplayBuffer
+from dqn.targets import bellman_targets
 from dqn.dqn_v3 import OBS_DIM_V3, features_v3
 from dqn.experiments import dataset_hash, split_manifest, split_orders_three_way, training_scale, write_json
 from env import DeliveryEnv, load_orders
 from q_learning.q_learning_pipeline import TabularQLearningAgent, make_ql_policy
+from shared import safe_argmax
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,15 +134,8 @@ def train_one(orders, scale, name, seed, settings, on_stage=None):
         if step % settings.update_every == 0 and len(replay) >= max(settings.warmup, settings.batch_size):
             states, actions, rewards, next_states, terminals = replay.sample(settings.batch_size)
             predicted = online(states).gather(1, actions)
-            with torch.no_grad():
-                if double:
-                    # Double: online selects the action; frozen target evaluates it.
-                    next_actions = online(next_states).argmax(dim=1, keepdim=True)
-                    next_values = target(next_states).gather(1, next_actions)
-                else:
-                    # Standard: frozen target both selects and evaluates the action.
-                    next_values = target(next_states).max(dim=1, keepdim=True).values
-                expected = rewards + settings.gamma * next_values * (1.0 - terminals)
+            expected = bellman_targets(online, target, next_states, rewards, terminals,
+                                       settings.gamma, double=double)
             loss = nn.functional.smooth_l1_loss(predicted, expected)
             optimizer.zero_grad()
             loss.backward()
@@ -212,7 +207,16 @@ def train_tabular(orders, scale, seed, settings, on_stage=None):
     return agent, history
 
 
-def evaluate_one(network, orders, scale, *, name, training_seed, partition, episodes):
+def choose_action(q_values, env, previous_position, action_rule):
+    """Apply the exact same evaluation action rule to tabular and neural values."""
+    if action_rule == "safe":
+        return safe_argmax(q_values, env, previous_position)
+    if action_rule in ("greedy", "legacy"):
+        return int(np.argmax(q_values))
+    raise ValueError(f"Unknown action rule: {action_rule}")
+
+
+def evaluate_one(network, orders, scale, *, name, training_seed, partition, episodes, action_rule="legacy"):
     """Use identical orders, map and episode seeds for every trained variant."""
     map_seed, offset = (101, 100_000) if partition == "validation" else (202, 200_000)
     env = make_env(orders, scale, map_seed)
@@ -222,16 +226,22 @@ def evaluate_one(network, orders, scale, *, name, training_seed, partition, epis
     else:
         network.eval()
     for index in range(episodes):
+        previous_position = None
         episode_seed = offset + index
         observation, _ = env.reset(seed=episode_seed)
         reward_total, hotspot_steps = 0.0, 0
         while True:
             if name == TABULAR_NAME:
-                action = tabular_policy(env)
+                q_values = network.q_table[network.extract_state(env)].copy()
             else:
                 state = features_v3(observation, env)
                 with torch.no_grad():
-                    action = int(network(torch.from_numpy(state).unsqueeze(0)).argmax(dim=1).item())
+                    q_values = network(torch.from_numpy(state).unsqueeze(0)).squeeze(0).numpy()
+            if action_rule == "legacy" and name == TABULAR_NAME:
+                action = tabular_policy(env)
+            else:
+                action = choose_action(q_values, env, previous_position, action_rule)
+            previous_position = env.pos
             observation, reward, terminated, truncated, info = env.step(action)
             reward_total += reward
             hotspot_steps += int(env.hotspots[env.pos])
@@ -268,6 +278,7 @@ def write_portable_summary(output, manifest):
     comparison = comparison.reindex(MODEL_NAMES).reset_index()
     per_seed = pd.read_csv(output / "test_per_seed.csv")
     payload = dict(
+        action_rule=manifest["action_rule"],
         source_run=output.name,
         data_sha256=manifest["data_sha256"],
         seeds=manifest["seeds"],
@@ -278,11 +289,14 @@ def write_portable_summary(output, manifest):
         comparison=json.loads(comparison.to_json(orient="records")),
         per_seed=json.loads(per_seed.to_json(orient="records")),
     )
-    write_json(PORTABLE_SUMMARY, payload)
+    destination = PORTABLE_SUMMARY if manifest["action_rule"] == "legacy" else ROOT / "compare" / f"part_a_{manifest['action_rule']}_summary.json"
+    write_json(destination, payload)
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--action-rule", choices=["legacy", "greedy", "safe"], default="legacy",
+                        help="legacy reproduces saved evidence; greedy/safe apply one rule to all models")
     parser.add_argument("--data", type=Path, default=ROOT / "data" / "dataset_clean.csv")
     parser.add_argument("--output", type=Path, help="New run directory under compare/result")
     parser.add_argument("--train-steps", type=int, default=60_000)
@@ -322,7 +336,7 @@ def main(argv=None):
     if not output.is_relative_to(OUTPUT_ROOT.resolve()) or output == OUTPUT_ROOT.resolve():
         raise ValueError("Output must be a new directory inside compare/result")
     output.mkdir(parents=True, exist_ok=False)
-    manifest = dict(status="running", run_id=run_id, smoke=args.smoke,
+    manifest = dict(action_rule=args.action_rule, status="running", run_id=run_id, smoke=args.smoke,
                     validation_only=args.validation_only, data_sha256=dataset_hash(args.data),
                     partitions=split_manifest((train_orders, validation_orders, test_orders)),
                     distance_scale=scale, model_factors={name: dict(double=flags[0], dueling=flags[1])
@@ -333,7 +347,7 @@ def main(argv=None):
                     settings=asdict(settings), seeds=args.seeds, eval_episodes=args.eval_episodes,
                     recorded_stage_episodes=sorted(args.stage_episodes) if args.record_stages else [],
                     q_learning=dict(state_mode="refined", alpha=0.10, gamma=settings.gamma,
-                                    weight_decay=0.0, evaluation_policy="team greedy policy with cycle prevention"),
+                                    weight_decay=0.0, evaluation_policy=args.action_rule),
                     train_map_seed=0, validation_map_seed=101, test_map_seed=202,
                     test_caveat="The team has inspected this historical test split before; it is not pristine.")
     write_json(output / "manifest.json", manifest)
@@ -361,7 +375,7 @@ def main(argv=None):
                     evaluation_network = network
                 records = evaluate_one(evaluation_network, validation_orders, scale,
                                        name=name, training_seed=seed,
-                                       partition="validation", episodes=args.eval_episodes)
+                                       partition="validation", episodes=args.eval_episodes, action_rule=args.action_rule)
                 metrics = {metric: float(np.mean([row[metric] for row in records]))
                            for metric in METRICS}
                 completed = [row["delivery_min"] for row in records if row["delivered"]]
@@ -385,7 +399,7 @@ def main(argv=None):
             learning.extend(history)
             validation.extend(evaluate_one(network, validation_orders, scale, name=name,
                                            training_seed=seed, partition="validation",
-                                           episodes=args.eval_episodes))
+                                           episodes=args.eval_episodes, action_rule=args.action_rule))
             print(f"{name}, seed {seed}: {time.perf_counter() - started:.1f}s", flush=True)
     pd.DataFrame(learning).to_csv(output / "learning.csv", index=False)
     if args.record_stages:
@@ -409,14 +423,14 @@ def main(argv=None):
         for name in MODEL_NAMES:
             for seed in args.seeds:
                 test.extend(evaluate_one(networks[(name, seed)], test_orders, scale, name=name,
-                                         training_seed=seed, partition="test", episodes=args.eval_episodes))
+                                         training_seed=seed, partition="test", episodes=args.eval_episodes, action_rule=args.action_rule))
         write_results(output, "test", test)
     manifest["status"] = "complete"
     manifest["validation_winner"] = winner
     write_json(output / "manifest.json", manifest)
-    if not args.smoke and len(args.seeds) >= 5 and settings.train_steps >= 60_000:
+    if not args.validation_only and not args.smoke and len(args.seeds) >= 5 and settings.train_steps >= 60_000:
         write_portable_summary(output, manifest)
-        if args.record_stages:
+        if args.record_stages and args.action_rule == "legacy":
             from compare.export_demo_artifacts import export
             export(output)
     print("Completed. Compare per-seed and held-out results before making a performance claim.", flush=True)

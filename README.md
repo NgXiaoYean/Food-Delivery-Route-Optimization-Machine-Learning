@@ -150,3 +150,57 @@ streamlit run app.py
 | **2. Part A (Untuned)** | State representation design (`v1`–`v3`) & fair untuned model screening | `run_part_a.py` (`compare/part_a_comparison.py`, `d3qn/ladder_multi.py`) → `compare/part_a_summary.json`, `d3qn/result_multi/ladder_default_*` |
 | **3. Part B (Shortlisted)** | Equal 8-config tuning (`Dueling DQN` vs `D3QN`), 5-seed ensembles, ablation, robustness, error analysis | `run_part_b.py` (`d3qn/tune_single_shortlist.py`, `d3qn/d3qn_multi.py`, `d3qn/tune_dueling_multi.py`, `d3qn/compare_voting_teams_multi.py`, `d3qn/ensemble_multi.py`, `ablation_multi.py`, `robustness_multi.py`, `error_analysis_multi.py`) → `d3qn/result_single/`, `d3qn/result_multi/` |
 | **4. Appendix (Historical Single-Seed)** | Individual single-seed checkpoints loaded by `app.py` and `evaluate.py` (labelled with `stage`) | `q_learning/`, `dqn/`, `d3qn/d3qn_pipeline.py`, `evaluate.py` → `result/master_all_models_results.csv` |
+
+
+## Reproducible reruns and corrected comparisons
+
+- `python d3qn/ensemble_multi.py --episodes 2000` now writes
+  `2000trips_ensemble_summary.csv`, `2000trips_ensemble_paired_differences.csv`,
+  and `2000trips_ensemble_comparison.png`. The default 500-trip outputs keep
+  their existing names, so the voting-team page retains matching references.
+- Single-order Part B training now checks saved checkpoint settings and a run
+  protocol containing data/code hashes, candidates, training settings and the
+  evaluation budget before reusing results. Historical directories without a
+  protocol remain readable with `--summary`, but cannot silently resume training.
+  For a fresh corrected run use:
+  `python d3qn/tune_single_shortlist.py --arch both --result-dir d3qn/result_single_verified`.
+  This directory is separate evidence; the existing dashboard still reads the
+  historical `result_single` directory until new results are deliberately adopted.
+- `python missing_data_study.py` requires the separately downloaded raw CSV.
+  It now fits replacement values and regressions using only the training split,
+  scores all strategies on the same complete held-out records, and reports test
+  coverage separately. It writes `result/missing_data_heldout.*` and per-row
+  predictions. The complete-case scores do not establish performance on missing
+  test cases or improvements to routing agents. Historical in-sample results are
+  preserved and labelled separately in the dashboard.
+- To compare all five models with identical evaluation action rules, run
+  `python -m compare.part_a_comparison --action-rule greedy` (ordinary argmax)
+  or `python -m compare.part_a_comparison --action-rule safe` (the same safety
+  filter for every model). Add `--smoke` for a small validation-only wiring check.
+  Full runs write separate `compare/part_a_greedy_summary.json` or
+  `compare/part_a_safe_summary.json`; they do not replace the historical dashboard
+  summary or learning-demo checkpoints. `--action-rule legacy` is the default
+  for reproducing the previously reported protocol. Matching action rules does
+  not make tabular and neural representations identical.
+
+New experiment code is not new performance evidence: rerun the full studies
+before citing results from these corrected protocols. Run `python -m pytest tests/ -q`
+for regression checks, including the Bellman target helper used by the actual
+controlled, single-order D3QN and multi-order D3QN training loops.
+
+
+## Dashboard caching
+
+The dashboard keeps models in memory and caches completed single-delivery,
+learning-replay and multi-delivery simulations. Repeating the same trip reuses
+its result; changing the seed, model/stage, scenario or custom inputs calculates
+a new route. Data/model file timestamps and sizes, checkpoint inventory changes,
+and Python source versions invalidate the relevant caches. Saved CSV tables
+refresh when their files change.
+
+Route caching is bounded to 128 entries with a one-hour expiry and no disk
+persistence. Results are copied for callers; multi-delivery simulations use
+private environment copies, and shared policy execution is serialized to keep
+concurrent visitors' trip tracking separate. Restarting the app clears the
+in-memory caches, so the first visit still loads models and computes routes.
+Map downloads and chart rendering may still take time even on a cache hit.

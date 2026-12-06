@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from ui_cache import read_csv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
@@ -42,23 +43,28 @@ clean_log = BASE_DIR / "data" / "cleaning_log.csv"
 with st.expander("📦 How was the dataset cleaned?"):
     if clean_log.exists():
         st.caption("Rows kept after each cleaning step, such as removing invalid locations and missing fields.")
-        st.dataframe(pd.read_csv(clean_log), width="stretch", hide_index=True)
+        st.dataframe(read_csv(clean_log), width="stretch", hide_index=True)
     else:
         st.info("No cleaning log has been saved yet.")
 
-missing_csv = RESULT_DIR / "missing_data_comparison.csv"
-missing_png = RESULT_DIR / "missing_data_comparison.png"
+missing_csv = RESULT_DIR / "missing_data_heldout.csv"
+missing_png = RESULT_DIR / "missing_data_heldout.png"
 with st.expander("🧩 What happened to missing values?"):
     st.caption(
-        "The rows show three ways to handle incomplete records. Retention is how much data remains; "
-        "R² and MAE come from a simple delivery-duration benchmark, not from the routing models."
+        "Imputers and duration regressions are fitted on training rows only. R² and MAE use the same "
+        "complete held-out rows for all strategies; coverage of incomplete records is reported separately. "
+        "This benchmark does not measure routing-model performance."
     )
     if missing_csv.exists():
-        st.dataframe(pd.read_csv(missing_csv), width="stretch", hide_index=True)
+        st.dataframe(read_csv(missing_csv), width="stretch", hide_index=True)
         if missing_png.exists():
             st.image(str(missing_png), width="stretch")
     else:
-        st.info("No missing-data comparison has been saved yet.")
+        st.info("The held-out comparison has not been generated yet. Run missing_data_study.py with the raw dataset.")
+    historical_missing = RESULT_DIR / "missing_data_comparison.csv"
+    if historical_missing.exists():
+        st.caption("Historical in-sample benchmark below: different retained populations; not held-out performance.")
+        st.dataframe(read_csv(historical_missing), width="stretch", hide_index=True)
 
 exploration_images = sorted(EXPLORATION_DIR.glob("*.png")) if EXPLORATION_DIR.exists() else []
 with st.expander("📈 What does the dataset look like?"):
@@ -137,7 +143,7 @@ with st.expander("🗺️ Historical app planner study · 45-minute target (sepa
         "Its average time includes unsuccessful attempts, so check delivery rate first."
     )
     if historical_app_csv.exists():
-        historical = pd.read_csv(historical_app_csv)
+        historical = read_csv(historical_app_csv)
         shown = historical[["Algorithm", "Delivery Rate", "SLA Adherence (<=45m)",
                             "Avg Duration (min)"]].rename(columns={
             "Algorithm": "Planner", "Delivery Rate": "Delivered",
@@ -169,10 +175,10 @@ with st.expander("⚖️ Part B: one-delivery equal tuning (Dueling DQN vs D3QN,
         "(seeds 0–499 on seen map 0 and unseen map 202)."
     )
     if single_part_b_summary.exists():
-        st.dataframe(pd.read_csv(single_part_b_summary).round(3), width="stretch", hide_index=True)
+        st.dataframe(read_csv(single_part_b_summary).round(3), width="stretch", hide_index=True)
         if single_part_b_paired.exists():
             st.markdown("**Paired bootstrap (D3QN minus Dueling DQN, 5,000 resamples)**")
-            st.dataframe(pd.read_csv(single_part_b_paired), width="stretch", hide_index=True)
+            st.dataframe(read_csv(single_part_b_paired), width="stretch", hide_index=True)
     else:
         st.info("Official single-order Part B results have not been saved yet.")
 
@@ -191,7 +197,7 @@ with st.expander("📊 Historical one-delivery planner study (single-seed demo c
     if benchmark_image.exists():
         st.image(str(benchmark_image), width="stretch")
     if benchmark_csv.exists():
-        benchmark = pd.read_csv(benchmark_csv)
+        benchmark = read_csv(benchmark_csv)
         if "agent" in benchmark.columns:
             benchmark["agent"] = benchmark["agent"].replace({"Dueling DDQN": "D3QN", "Tuned DDQN": "Double DQN"})
         formats = {
@@ -244,7 +250,7 @@ with st.expander("⚙️ Which training settings were tried?"):
         if path.exists():
             found_tuning = True
             st.markdown(f"**{label}**")
-            st.dataframe(pd.read_csv(path), width="stretch", hide_index=True)
+            st.dataframe(read_csv(path), width="stretch", hide_index=True)
     if not found_tuning and not analysis_image.exists():
         st.info("No tuning results have been saved yet.")
 
@@ -256,7 +262,7 @@ with st.expander("🌪️ How did DQN variants handle difficult traffic and weat
         "so it is different from the 45-minute target on the planning page."
     )
     if robustness_csv.exists():
-        robustness = pd.read_csv(robustness_csv)
+        robustness = read_csv(robustness_csv)
         required = {"agent", "scenario", "on_time_rate", "avg_delivery_time_min"}
         if required <= set(robustness.columns):
             robustness["agent"] = robustness["agent"].replace({"Tuned DDQN": "Tuned Double DQN"})
@@ -286,7 +292,7 @@ with st.expander("🔍 Where did the one-delivery planners struggle?"):
         st.image(str(error_image), width="stretch")
     if hotspot_csv.exists():
         st.markdown("**Average moves through traffic jams by traffic level**")
-        st.dataframe(pd.read_csv(hotspot_csv), width="stretch", hide_index=True)
+        st.dataframe(read_csv(hotspot_csv), width="stretch", hide_index=True)
     if not error_image.exists() and not hotspot_csv.exists():
         st.info("No one-delivery error analysis has been saved yet.")
 
@@ -300,7 +306,7 @@ with st.expander("⚖️ Part B: tuned Dueling DQN versus tuned D3QN on the same
     st.caption("These are two single-model results from five training seeds and 500 held-out test "
                "trips per seed in each situation. The D3QN voting team below is a separate study.")
     if multi_tuned_comparison.exists():
-        tuned = pd.read_csv(multi_tuned_comparison)
+        tuned = read_csv(multi_tuned_comparison)
         shown = tuned[["scenario", "model", "success_rate", "on_time_order_rate",
                        "avg_trip_time_min"]].copy()
         shown.columns = ["Situation", "Model", "Trips completed (%)", "Orders on time (%)",
@@ -321,7 +327,7 @@ multi_summary = MULTI_RESULT_DIR / "2000trips_ensemble_summary.csv"
 multi_chart = MULTI_RESULT_DIR / "2000trips_ensemble_comparison.png"
 with st.expander("📦 How did the tuned D3QN voting team compare with its references?"):
     if multi_summary.exists():
-        summary = pd.read_csv(multi_summary)
+        summary = read_csv(multi_summary)
         shown = summary[summary["model"].isin(["Greedy", "Planner", "D3QN ensemble"])].copy()
         shown["model"] = shown["model"].replace({
             "Greedy": "Nearest customer first",
