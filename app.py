@@ -87,6 +87,7 @@ ROUTE_STYLES = {
     "Random Baseline": {"color": "#94A3B8", "weight": 2, "dash": "4, 6"},
     "Shortest-Time Planner (Dijkstra)": {"color": "#475569", "weight": 3, "dash": "4, 4"},
     "Double DQN": {"color": "#0E7490", "weight": 4, "dash": "7, 3"},
+    "Tuned DQN": {"color": "#0E7490", "weight": 4, "dash": "7, 3"},
     "Dueling DQN": {"color": "#7C3AED", "weight": 4, "dash": None},
     "Dueling Double DQN (D3QN)": {"color": "#2563EB", "weight": 4, "dash": None},
     "Deep Q-Network (DQN)": {"color": "#0891B2", "weight": 4, "dash": None},
@@ -96,6 +97,7 @@ ROUTE_STYLES = {
 
 MODEL_INFO = {
     "Double DQN": ("Double DQN", "A tuned DQN variant that uses separate networks to select and evaluate actions (no dueling streams)."),
+    "Tuned DQN": ("Tuned DQN", "The standard DQN with the settings chosen by the Part B random search on validation trips."),
     "Dueling DQN": ("Dueling DQN", "Learns separate state-value and action-advantage estimates. Uses the saved Part A checkpoint."),
     "Dueling Double DQN (D3QN)": ("Dueling Double DQN (D3QN)", "Adds a dueling network to Double DQN for route decisions around traffic hotspots."),
     "Deep Q-Network (DQN)": ("Deep Q-Network", "Learns which way to move using the destination and nearby traffic."),
@@ -251,6 +253,7 @@ def load_system_resources(versions):
             pass
 
     m1, m2, m3, tuned_ddqn = None, None, None, None
+    tuned_is_double = False
     d3qn_net = None
     if TORCH_AVAILABLE and torch is not None:
         p1 = DQN_RESULT_DIR / "dqn_model_v1.pt"
@@ -275,10 +278,11 @@ def load_system_resources(versions):
         if tuned_path.exists() and QNetV2 is not None:
             try:
                 tuned_ckpt = torch.load(tuned_path, map_location="cpu", weights_only=True)
-                if tuned_ckpt.get("config", {}).get("double_dqn") is True:
-                    tuned_ddqn = QNetV2(obs_dim=OBS_DIM_V3, hidden=tuned_ckpt.get("hidden", 128))
-                    tuned_ddqn.load_state_dict(tuned_ckpt["state_dict"])
-                    tuned_ddqn.eval()
+                # Part B may pick either update rule; the network and state are the same.
+                tuned_is_double = tuned_ckpt.get("config", {}).get("double_dqn") is True
+                tuned_ddqn = QNetV2(obs_dim=OBS_DIM_V3, hidden=tuned_ckpt.get("hidden", 128))
+                tuned_ddqn.load_state_dict(tuned_ckpt["state_dict"])
+                tuned_ddqn.eval()
             except (OSError, RuntimeError, KeyError, TypeError, ValueError):
                 tuned_ddqn = None
 
@@ -299,7 +303,7 @@ def load_system_resources(versions):
     elif m1 is not None:
         policies["Deep Q-Network (DQN)"] = dqn_policy_v1(m1)
     if tuned_ddqn is not None:
-        policies["Double DQN"] = dqn_policy_v3(tuned_ddqn)
+        policies["Double DQN" if tuned_is_double else "Tuned DQN"] = dqn_policy_v3(tuned_ddqn)
     if d3qn_net is not None:
         try:
             policies["Dueling Double DQN (D3QN)"] = make_d3qn_policy(d3qn_net)
@@ -1144,7 +1148,7 @@ with st.sidebar:
 
     # ---- Step 2: Model ----
     step_head(2, "Choose a route planner")
-    learned_models = ("Deep Q-Network (DQN)", "Double DQN", "Dueling DQN",
+    learned_models = ("Deep Q-Network (DQN)", "Tuned DQN", "Double DQN", "Dueling DQN",
                       "Dueling Double DQN (D3QN)", "Tabular Q-Learning")
     policy_names = [name for name in all_policies if name in learned_models]
     if not policy_names:
