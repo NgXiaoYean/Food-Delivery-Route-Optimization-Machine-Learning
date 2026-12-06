@@ -12,10 +12,9 @@ Compares three missing-data strategies on `data/zomato_dataset.csv`:
   3. Strategy C — Domain Pattern Imputation: Fill missing traffic using Hour-of-Day + City rush-hour
                   patterns, weather by City mode, and numeric fields by City median.
 
-Evaluates each strategy using:
-  - Usable sample retention (%)
-  - Distribution fidelity (Kolmogorov-Smirnov distance on order features)
-  - Predictive R^2 / MAE of features explaining empirical `Time_taken (min)`
+Fits imputers and duration regressions on training rows only. Evaluates all
+strategies on the same complete held-out rows; reports test coverage separately.
+Outputs missing_data_heldout.* without replacing historical in-sample results.
 
 Run:  python missing_data_study.py
 """
@@ -36,7 +35,7 @@ OUT_DIR.mkdir(parents=True, exist_ok=True)
 def base_clean_coordinates(df: pd.DataFrame) -> pd.DataFrame:
     """Standardize strings, extract numeric Time_taken, and validate GPS coordinates."""
     df = df.copy()
-    for c in df.select_dtypes(include="object").columns:
+    for c in df.select_dtypes(include=["object", "string"]).columns:
         df[c] = df[c].astype(str).str.strip().replace(r"(?i)^(conditions )?nan$", np.nan, regex=True)
 
     tt_col = next(c for c in df.columns if c.lower().replace(" ", "").startswith("time_taken"))
@@ -65,133 +64,126 @@ def base_clean_coordinates(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def apply_strategy_remove(df: pd.DataFrame) -> pd.DataFrame:
-    """Strategy 1: Remove incomplete entries."""
-    out = df.dropna(subset=["Road_traffic_density", "weather_clean", "multi_num", "age_num", "rating_num"]).copy()
-    out["traffic_num"] = out["Road_traffic_density"].map(TRAFFIC_MAP)
-    out["weather_num"] = out["weather_clean"].map(WEATHER_MAP)
-    return out.dropna(subset=["traffic_num", "weather_num"])
+FEATURES = ["distance_km", "traffic_num", "weather_num", "multi_num", "age_num", "rating_num"]
+NUMERIC = ["multi_num", "age_num", "rating_num"]
 
 
-def apply_strategy_global_impute(df: pd.DataFrame) -> pd.DataFrame:
-    """Strategy 2: Fill gaps with global median (numeric) and mode (categorical)."""
-    out = df.copy()
-    out["Road_traffic_density"] = out["Road_traffic_density"].fillna(out["Road_traffic_density"].mode()[0])
-    out["weather_clean"] = out["weather_clean"].fillna(out["weather_clean"].mode()[0])
-    out["multi_num"] = out["multi_num"].fillna(out["multi_num"].median())
-    out["age_num"] = out["age_num"].fillna(out["age_num"].median())
-    out["rating_num"] = out["rating_num"].fillna(out["rating_num"].median())
-    out["traffic_num"] = out["Road_traffic_density"].map(TRAFFIC_MAP)
-    out["weather_num"] = out["weather_clean"].map(WEATHER_MAP)
-    return out.dropna(subset=["traffic_num", "weather_num"])
+def _mode(series):
+    values = series.dropna().mode()
+    if values.empty:
+        raise ValueError(f"Training column {series.name} has no usable values")
+    return values.iloc[0]
 
 
-def apply_strategy_pattern_impute(df: pd.DataFrame) -> pd.DataFrame:
+def _prepare_groups(frame):
+    out = frame.copy()
+    out["city_grp"] = out["City"].fillna("Unknown") if "City" in out else "All"
+    out["hour_bucket"] = pd.cut(out["order_hour"].fillna(19),
+        bins=[-1, 11, 16, 21, 25], labels=["Morning", "Afternoon", "EveningRush", "LateNight"])
+    return out
+
+
+def transform_strategy(frame, training, strategy):
+    """Fit replacement statistics on training rows only, then transform frame.
+
+    Unseen city/hour/traffic groups fall back to training-wide statistics.
+    The removal strategy deliberately cannot predict incomplete records.
     """
-    Strategy 3: Impute using common domain patterns:
-      - Missing traffic imputed by (City, Order-Hour bucket) mode (captures lunch/dinner rush!).
-      - Missing weather imputed by City mode.
-      - Missing multiple_deliveries imputed by Road_traffic_density median.
-    """
-    out = df.copy()
-    out["city_grp"] = out["City"].fillna("Unknown") if "City" in out.columns else "All"
-    out["hour_bucket"] = pd.cut(out["order_hour"].fillna(19), bins=[-1, 11, 16, 21, 25], labels=["Morning", "Afternoon", "EveningRush", "LateNight"])
-
-    # Pattern-based mode for traffic by (city, hour_bucket)
-    global_traffic_mode = out["Road_traffic_density"].mode()[0]
-    out["Road_traffic_density"] = out.groupby(["city_grp", "hour_bucket"], observed=False)["Road_traffic_density"].transform(
-        lambda s: s.fillna(s.mode()[0] if not s.mode().empty else global_traffic_mode)
-    )
-
-    global_weather_mode = out["weather_clean"].mode()[0]
-    out["weather_clean"] = out.groupby("city_grp", observed=False)["weather_clean"].transform(
-        lambda s: s.fillna(s.mode()[0] if not s.mode().empty else global_weather_mode)
-    )
-
-    out["multi_num"] = out.groupby("Road_traffic_density", observed=False)["multi_num"].transform(
-        lambda s: s.fillna(s.median() if not np.isnan(s.median()) else out["multi_num"].median())
-    )
-    out["age_num"] = out["age_num"].fillna(out["age_num"].median())
-    out["rating_num"] = out["rating_num"].fillna(out["rating_num"].median())
-
+    if strategy not in ("remove", "global", "pattern"):
+        raise ValueError(f"Unknown strategy: {strategy}")
+    out, fit = _prepare_groups(frame), _prepare_groups(training)
+    if strategy != "remove":
+        for column in ["Road_traffic_density", "weather_clean"]:
+            fallback = _mode(fit[column])
+            if strategy == "pattern":
+                groups = ["city_grp", "hour_bucket"] if column == "Road_traffic_density" else ["city_grp"]
+                stats = fit.groupby(groups, observed=True)[column].agg(
+                    lambda values: values.mode().iloc[0] if not values.mode().empty else fallback)
+                keys = pd.MultiIndex.from_frame(out[groups]) if len(groups) > 1 else out[groups[0]]
+                replacements = pd.Series(stats.reindex(keys).to_numpy(), index=out.index)
+                out[column] = out[column].fillna(replacements)
+            out[column] = out[column].fillna(fallback)
+        for column in NUMERIC:
+            fallback = fit[column].median()
+            if not np.isfinite(fallback):
+                raise ValueError(f"Training column {column} has no usable values")
+            if strategy == "pattern" and column == "multi_num":
+                stats = fit.groupby("Road_traffic_density", observed=True)[column].median()
+                out[column] = out[column].fillna(out["Road_traffic_density"].map(stats))
+            out[column] = out[column].fillna(fallback)
     out["traffic_num"] = out["Road_traffic_density"].map(TRAFFIC_MAP)
     out["weather_num"] = out["weather_clean"].map(WEATHER_MAP)
-    return out.dropna(subset=["traffic_num", "weather_num"])
+    return out.replace([np.inf, -np.inf], np.nan).dropna(subset=FEATURES + ["time_taken"])
 
 
-def evaluate_imputation_quality(df_clean: pd.DataFrame, total_valid_gps: int, name: str) -> dict:
-    """Measure retention rate and linear explanatory power (R^2 & MAE) on real Time_taken."""
-    features = ["distance_km", "traffic_num", "weather_num", "multi_num", "age_num", "rating_num"]
-    X = df_clean[features].to_numpy(dtype=np.float64)
-    y = df_clean["time_taken"].to_numpy(dtype=np.float64)
+def compare_strategies(clean, seed=42):
+    """80/20 split before fitting; score all methods on identical complete test rows.
 
-    # Fit ordinary least squares with intercept via numpy
-    X_design = np.column_stack([np.ones(len(X)), X])
-    beta, _, _, _ = np.linalg.lstsq(X_design, y, rcond=None)
-    preds = X_design @ beta
-    ss_res = np.sum((y - preds) ** 2)
-    ss_tot = np.sum((y - np.mean(y)) ** 2)
-    r2 = 1.0 - ss_res / ss_tot
-    mae = np.mean(np.abs(y - preds))
-
-    return {
-        "strategy": name,
-        "rows_retained": len(df_clean),
-        "retention_pct": round(100.0 * len(df_clean) / total_valid_gps, 2),
-        "mean_time_min": round(float(np.mean(y)), 3),
-        "traffic_time_corr": round(float(np.corrcoef(df_clean["traffic_num"], y)[0, 1]), 4),
-        "explained_R2": round(float(r2), 4),
-        "benchmark_MAE_min": round(float(mae), 3),
-    }
+    Coverage is reported separately, since row deletion cannot serve incomplete
+    cases. This duration-regression benchmark does not measure routing quality.
+    """
+    if len(clean) < 10 or not clean.index.is_unique:
+        raise ValueError("Need at least ten uniquely indexed records")
+    test = clean.sample(frac=0.2, random_state=seed)
+    train = clean.drop(test.index)
+    common_test = transform_strategy(test, train, "remove")
+    if len(common_test) < 2:
+        raise ValueError("Need at least two complete held-out rows for a shared comparison")
+    rows, predictions = [], []
+    labels = {"remove": "1. Remove Incomplete Rows", "global": "2. Global Median/Mode Fill",
+              "pattern": "3. Rush-Hour Pattern Fill"}
+    for strategy, label in labels.items():
+        fitted = transform_strategy(train, train, strategy)
+        available_test = transform_strategy(test, train, strategy)
+        evaluated = available_test.loc[common_test.index]
+        if len(fitted) < len(FEATURES) + 1:
+            raise ValueError(f"Too few training rows for {label}")
+        X = np.column_stack([np.ones(len(fitted)), fitted[FEATURES].to_numpy(dtype=float)])
+        beta, _, _, _ = np.linalg.lstsq(X, fitted["time_taken"].to_numpy(dtype=float), rcond=None)
+        test_X = np.column_stack([np.ones(len(evaluated)), evaluated[FEATURES].to_numpy(dtype=float)])
+        predicted = test_X @ beta
+        actual = evaluated["time_taken"].to_numpy(dtype=float)
+        ss_total = float(np.sum((actual - actual.mean()) ** 2))
+        rows.append(dict(strategy=label, train_rows=len(fitted),
+            train_retention_pct=round(100 * len(fitted) / len(train), 2),
+            test_coverage_pct=round(100 * len(available_test) / len(test), 2),
+            common_test_rows=len(evaluated),
+            test_R2=1 - float(np.sum((actual - predicted) ** 2)) / ss_total if ss_total else np.nan,
+            test_MAE_min=float(np.mean(np.abs(actual - predicted)))))
+        predictions.extend(dict(strategy=label, row_id=int(idx), actual=float(y), predicted=float(yhat))
+                           for idx, y, yhat in zip(evaluated.index, actual, predicted))
+    return pd.DataFrame(rows), pd.DataFrame(predictions), dict(
+        protocol="heldout_common_complete_cases_v1", split_seed=seed,
+        train_row_ids=[int(i) for i in train.index], test_row_ids=[int(i) for i in test.index],
+        common_test_row_ids=[int(i) for i in common_test.index],
+        limitation="Scores apply to complete held-out cases shared by all strategies; coverage is separate. Not routing-agent performance.")
 
 
 def main():
-    try:
-        if not RAW_PATH.exists():
-            raise FileNotFoundError(f"Raw dataset missing at {RAW_PATH}")
-        raw_df = pd.read_csv(RAW_PATH)
-        gps_valid_df = base_clean_coordinates(raw_df)
-    except Exception as exc:
-        print(f"[ERROR] Missing data study failed: {exc}")
-        sys.exit(1)
-
-    total_n = len(gps_valid_df)
-    strategies = [
-        ("1. Remove Incomplete Rows", apply_strategy_remove(gps_valid_df)),
-        ("2. Global Median/Mode Fill", apply_strategy_global_impute(gps_valid_df)),
-        ("3. Rush-Hour Pattern Fill", apply_strategy_pattern_impute(gps_valid_df)),
-    ]
-
-    rows = [evaluate_imputation_quality(sub_df, total_n, label) for label, sub_df in strategies]
-    df_res = pd.DataFrame(rows)
-    out_csv = OUT_DIR / "missing_data_comparison.csv"
-    df_res.to_csv(out_csv, index=False)
-
-    print("=" * 72)
-    print("PART B.1: MISSING & UNCLEAR DATA HANDLING STRATEGY COMPARISON")
-    print("=" * 72)
-    print(df_res.to_string(index=False))
-
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
-    colors = ["#7f7f7f", "#ff7f0e", "#2ca02c"]
-    axes[0].bar(df_res["strategy"], df_res["retention_pct"], color=colors)
-    axes[0].set_ylim(90, 101)
-    axes[0].set_ylabel("Data Retention (%)")
-    axes[0].set_title("Usable Delivery Orders Retained (%)")
-    axes[0].tick_params(axis="x", rotation=15)
-    axes[0].grid(axis="y", linestyle="--", alpha=0.4)
-
-    axes[1].bar(df_res["strategy"], df_res["explained_R2"], color=colors)
-    axes[1].set_ylim(0.35, 0.46)
-    axes[1].set_ylabel("Explained Variance (R² on Time_taken)")
-    axes[1].set_title("Feature Signal Preservation (R²)")
-    axes[1].tick_params(axis="x", rotation=15)
-    axes[1].grid(axis="y", linestyle="--", alpha=0.4)
-
-    plt.tight_layout()
-    plt.savefig(OUT_DIR / "missing_data_comparison.png", dpi=160, bbox_inches="tight")
-    plt.close()
-    print(f"Saved missing-data comparison to {out_csv}")
+    import json
+    from dqn.experiments import dataset_hash
+    if not RAW_PATH.exists():
+        raise FileNotFoundError(f"Raw dataset missing at {RAW_PATH}; download it as described in README.md")
+    clean = base_clean_coordinates(pd.read_csv(RAW_PATH))
+    results, predictions, manifest = compare_strategies(clean)
+    manifest["raw_sha256"] = dataset_hash(RAW_PATH)
+    # Keep historical in-sample evidence unchanged and clearly separate.
+    prefix = OUT_DIR / "missing_data_heldout"
+    results.to_csv(prefix.with_suffix(".csv"), index=False)
+    predictions.to_csv(OUT_DIR / "missing_data_heldout_predictions.csv", index=False)
+    prefix.with_suffix(".json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    print(results.to_string(index=False))
+    print(manifest["limitation"])
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+    axes[0].bar(results["strategy"], results["train_retention_pct"])
+    axes[0].set_ylabel("Training rows retained (%)")
+    axes[1].bar(results["strategy"], results["test_MAE_min"])
+    axes[1].set_ylabel("MAE on shared held-out rows (minutes)")
+    for ax in axes:
+        ax.tick_params(axis="x", rotation=20)
+    fig.tight_layout()
+    fig.savefig(prefix.with_suffix(".png"), dpi=160)
+    plt.close(fig)
 
 
 if __name__ == "__main__":

@@ -64,6 +64,14 @@ def paired_bootstrap(diff, n_boot, rng):
     return float(diff.mean()), float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
 
 
+def artifact_prefix(episodes, tag=""):
+    """Keep 500-trip references stable and isolate other evaluation budgets."""
+    if episodes < 1:
+        raise ValueError("episodes must be positive")
+    prefix = "" if episodes == 500 else f"{episodes}trips_"
+    return f"{prefix}ensemble{tag}"
+
+
 def main():
     ap = argparse.ArgumentParser(description="Ensemble of saved D3QN seeds + paired bootstrap CIs")
     ap.add_argument("--result-dir", default=str(BASE_DIR / "d3qn" / "result_multi"))
@@ -72,6 +80,10 @@ def main():
     ap.add_argument("--n-bootstrap", type=int, default=5000)
     args = ap.parse_args()
 
+    if args.episodes < 1 or args.n_bootstrap < 1:
+        ap.error("episodes and n-bootstrap must be positive")
+    # Preserve the historical 500-trip files; other budgets have distinct names.
+    prefix = artifact_prefix(args.episodes, args.tag)
     out_dir = Path(args.result_dir)
     paths = sorted(out_dir.glob(f"d3qn_multi{args.tag}_seed*.pt"))
     if len(paths) < 2:
@@ -128,8 +140,8 @@ def main():
 
     summary = pd.DataFrame(summary_rows)
     diffs = pd.DataFrame(diff_rows)
-    summary.to_csv(out_dir / f"ensemble{args.tag}_summary.csv", index=False)
-    diffs.to_csv(out_dir / f"ensemble{args.tag}_paired_differences.csv", index=False)
+    summary.to_csv(out_dir / f"{prefix}_summary.csv", index=False)
+    diffs.to_csv(out_dir / f"{prefix}_paired_differences.csv", index=False)
     print("\n=== paired differences with 95% bootstrap CI (reward; higher is better) ===")
     print(diffs[diffs["metric"] == "reward"].drop(columns="metric").to_string(index=False))
     print("\n=== paired differences, congested-cell steps per trip (lower is better) ===")
@@ -152,7 +164,7 @@ def main():
     ax.grid(axis="y", linestyle="--", alpha=0.4)
     ax.legend()
     fig.tight_layout()
-    fig.savefig(out_dir / f"ensemble{args.tag}_comparison.png", dpi=160)
+    fig.savefig(out_dir / f"{prefix}_comparison.png", dpi=160)
     plt.close(fig)
     print(f"\nSaved tables and figure to {out_dir}")
 

@@ -9,6 +9,7 @@ import unittest
 import numpy as np
 import torch
 
+from dqn.targets import bellman_targets
 from dqn.experiments import split_orders_three_way
 from env import DeliveryEnv, load_orders
 from env_multi import MultiDeliveryEnv, split_orders_3way
@@ -141,15 +142,25 @@ class CoreProtocolAndEnvTests(unittest.TestCase):
         dones = torch.tensor([[0.0], [1.0]])  # second state is terminal
         gamma = 0.9
 
-        best_actions = online_q.argmax(dim=1, keepdim=True)
-        self.assertEqual(best_actions.squeeze(1).tolist(), [1, 0])
-        best_next = target_q.gather(1, best_actions)
-        self.assertEqual(best_next.squeeze(1).tolist(), [15.0, 12.0])
+        class FixedQ(torch.nn.Module):
+            def __init__(self, values):
+                super().__init__()
+                self.values = torch.nn.Parameter(values)
 
-        y_double = rewards + gamma * best_next * (1.0 - dones)
-        # Row 0: 2.0 + 0.9 * 15.0 = 15.5 (whereas standard DQN max would give 2.0 + 0.9 * 100.0 = 92.0)
-        # Row 1: terminal (done=1.0) -> 5.0 (no bootstrap)
-        torch.testing.assert_close(y_double, torch.tensor([[15.5], [5.0]]))
+            def forward(self, states):
+                return self.values
+
+        online, target = FixedQ(online_q), FixedQ(target_q)
+        states = torch.zeros(2, 1)
+        result = bellman_targets(online, target, states, rewards, dones, gamma, double=True)
+        torch.testing.assert_close(result, torch.tensor([[15.5], [5.0]]))
+        self.assertFalse(result.requires_grad)
+        self.assertTrue(online.training)
+        online.eval()
+        bellman_targets(online, target, states, rewards, dones, gamma, double=True)
+        self.assertFalse(online.training)
+        standard = bellman_targets(online, target, states, rewards, dones, gamma, double=False)
+        torch.testing.assert_close(standard, torch.tensor([[92.0], [5.0]]))
 
     def test_planner_never_loses_to_greedy_on_same_trip(self):
         """On single-order static grid, Dijkstra Planner must achieve >= Greedy reward on every trip."""

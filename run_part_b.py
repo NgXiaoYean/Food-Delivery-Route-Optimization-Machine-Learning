@@ -1,7 +1,11 @@
 """Single entry point for Part B (Shortlisted Tuning, Ensembles, Robustness & Error Analysis).
 
-Automates the Part B workflow (only shortlisted Dueling DQN & D3QN are tuned):
-  1. Single-order equal Part B tuning (Dueling DQN vs D3QN, 8-config random search, 5 seeds)
+Automates the Part B workflow:
+  0. Single-order DQN refinement (random search + successive halving incl. L2 weight decay,
+     3-seed final round, validation-chosen ensemble weights, stress tests)
+     -> dqn/part_b_refine.py
+  1. Single-order equal Part B tuning of the shortlisted models (Dueling DQN vs D3QN,
+     8-config random search, 5 seeds)
      -> d3qn/tune_single_shortlist.py --arch both
   2. Multi-order equal Part B tuning:
      - D3QN (d3qn/d3qn_multi.py --stage B --n-configs 8, --stage C --seeds 5)
@@ -46,6 +50,12 @@ def print_report() -> None:
     print("=" * 76)
 
     checks = [
+        ("Single-Order DQN Tuning: random search + successive halving, final round over seeds (validation)",
+         BASE_DIR / "dqn" / "result" / "part_b_tuning_results.csv", "Run `python dqn/part_b_refine.py`"),
+        ("Single-Order DQN Ensemble Weights (validation)", BASE_DIR / "dqn" / "result" / "part_b_ensemble_weights.csv",
+         "Run `python dqn/part_b_refine.py`"),
+        ("Single-Order DQN Models & Ensemble (test)", BASE_DIR / "dqn" / "result" / "part_b_ensemble_results.csv",
+         "Run `python dqn/part_b_refine.py`"),
         ("Single-Order Part B Final Test (Dueling DQN vs D3QN)", BASE_DIR / "d3qn" / "result_single" / "final_test_summary.csv",
          "Run `python d3qn/tune_single_shortlist.py --arch both`"),
         ("Single-Order Part B Paired Bootstrap", BASE_DIR / "d3qn" / "result_single" / "paired.csv",
@@ -89,10 +99,12 @@ def main() -> None:
 
         _require_file(BASE_DIR / "data" / "dataset_clean.csv", "Run `python clean_data.py` first.")
         if args.quick:
+            _run([sys.executable, "dqn/part_b_refine.py", "--quick"])
             _run([sys.executable, "d3qn/tune_single_shortlist.py", "--arch", "both", "--quick"])
             _run([sys.executable, "d3qn/d3qn_multi.py", "--quick", "--stage", "B", "--n-configs", "2"])
             _run([sys.executable, "d3qn/d3qn_multi.py", "--quick", "--stage", "C", "--seeds", "2"])
         else:
+            _run([sys.executable, "dqn/part_b_refine.py"])
             _run([sys.executable, "d3qn/tune_single_shortlist.py", "--arch", "both"])
             _run([sys.executable, "d3qn/d3qn_multi.py", "--stage", "B", "--n-configs", "8", "--resume"])
             _run([sys.executable, "d3qn/d3qn_multi.py", "--stage", "C", "--seeds", "5", "--resume"])

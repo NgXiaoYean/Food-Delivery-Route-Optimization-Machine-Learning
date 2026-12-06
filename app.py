@@ -18,6 +18,7 @@ import folium
 import numpy as np
 import pandas as pd
 import streamlit as st
+from ui_cache import app_versions, read_csv, route_result
 from env import DeliveryEnv, TRAFFIC_MAP, WEATHER_MAP, haversine_km, load_orders
 from shared import split_orders, split_orders_single_3way
 from ui_shared import (answer_card, apply_theme, html_kpi, learn_steps, page_hero,
@@ -45,6 +46,9 @@ DATA_PATH = BASE_DIR / "data" / "dataset_clean.csv"
 QL_RESULT_DIR = BASE_DIR / "q_learning" / "result"
 DQN_RESULT_DIR = BASE_DIR / "dqn" / "result"
 D3QN_RESULT_DIR = BASE_DIR / "d3qn" / "result"
+
+RESOURCE_VERSIONS = app_versions(BASE_DIR, (
+    "q_learning/result", "dqn/result", "d3qn/result", "compare/checkpoints"))
 
 SLA_LIMIT_MIN = 45.0  # Maximum allowed minutes from order pickup to customer drop-off
 
@@ -83,6 +87,7 @@ ROUTE_STYLES = {
     "Random Baseline": {"color": "#94A3B8", "weight": 2, "dash": "4, 6"},
     "Shortest-Time Planner (Dijkstra)": {"color": "#475569", "weight": 3, "dash": "4, 4"},
     "Double DQN": {"color": "#0E7490", "weight": 4, "dash": "7, 3"},
+    "Tuned DQN": {"color": "#0E7490", "weight": 4, "dash": "7, 3"},
     "Dueling DQN": {"color": "#7C3AED", "weight": 4, "dash": None},
     "Dueling Double DQN (D3QN)": {"color": "#2563EB", "weight": 4, "dash": None},
     "Deep Q-Network (DQN)": {"color": "#0891B2", "weight": 4, "dash": None},
@@ -92,6 +97,7 @@ ROUTE_STYLES = {
 
 MODEL_INFO = {
     "Double DQN": ("Double DQN", "A tuned DQN variant that uses separate networks to select and evaluate actions (no dueling streams)."),
+    "Tuned DQN": ("Tuned DQN", "The standard DQN with the settings chosen by the Part B random search on validation trips."),
     "Dueling DQN": ("Dueling DQN", "Learns separate state-value and action-advantage estimates. Uses the saved Part A checkpoint."),
     "Dueling Double DQN (D3QN)": ("Dueling Double DQN (D3QN)", "Adds a dueling network to Double DQN for route decisions around traffic hotspots."),
     "Deep Q-Network (DQN)": ("Deep Q-Network", "Learns which way to move using the destination and nearby traffic."),
@@ -167,7 +173,7 @@ def parse_order_minutes(time_str: str) -> int:
 
 
 def load_orders_with_metadata(csv_path: Path) -> pd.DataFrame:
-    df = pd.read_csv(csv_path)
+    df = read_csv(csv_path)
     for c in df.select_dtypes(include=["object", "str"]).columns:
         df[c] = df[c].astype(str).str.strip()
 
@@ -194,8 +200,8 @@ def load_orders_with_metadata(csv_path: Path) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
-@st.cache_resource
-def load_system_resources():
+@st.cache_resource(max_entries=2)
+def load_system_resources(versions):
     if not DATA_PATH.exists():
         raise FileNotFoundError(f"Cleaned dataset missing at {DATA_PATH}. Run `python clean_data.py` first.")
 
@@ -247,6 +253,7 @@ def load_system_resources():
             pass
 
     m1, m2, m3, tuned_ddqn = None, None, None, None
+    tuned_is_double = False
     d3qn_net = None
     if TORCH_AVAILABLE and torch is not None:
         p1 = DQN_RESULT_DIR / "dqn_model_v1.pt"
@@ -271,10 +278,11 @@ def load_system_resources():
         if tuned_path.exists() and QNetV2 is not None:
             try:
                 tuned_ckpt = torch.load(tuned_path, map_location="cpu", weights_only=True)
-                if tuned_ckpt.get("config", {}).get("double_dqn") is True:
-                    tuned_ddqn = QNetV2(obs_dim=OBS_DIM_V3, hidden=tuned_ckpt.get("hidden", 128))
-                    tuned_ddqn.load_state_dict(tuned_ckpt["state_dict"])
-                    tuned_ddqn.eval()
+                # Part B may pick either update rule; the network and state are the same.
+                tuned_is_double = tuned_ckpt.get("config", {}).get("double_dqn") is True
+                tuned_ddqn = QNetV2(obs_dim=OBS_DIM_V3, hidden=tuned_ckpt.get("hidden", 128))
+                tuned_ddqn.load_state_dict(tuned_ckpt["state_dict"])
+                tuned_ddqn.eval()
             except (OSError, RuntimeError, KeyError, TypeError, ValueError):
                 tuned_ddqn = None
 
@@ -295,7 +303,7 @@ def load_system_resources():
     elif m1 is not None:
         policies["Deep Q-Network (DQN)"] = dqn_policy_v1(m1)
     if tuned_ddqn is not None:
-        policies["Double DQN"] = dqn_policy_v3(tuned_ddqn)
+        policies["Double DQN" if tuned_is_double else "Tuned DQN"] = dqn_policy_v3(tuned_ddqn)
     if d3qn_net is not None:
         try:
             policies["Dueling Double DQN (D3QN)"] = make_d3qn_policy(d3qn_net)
@@ -324,6 +332,18 @@ def load_system_resources():
 
 
 def simulate_single_episode(policy_fn, test_orders, seed: int, custom_cfg=None, train_max_km=None):
+    if train_max_km is None and "train_orders" in globals():
+        train_max_km = float(train_orders["distance_km"].quantile(0.95))
+    name = next((name for name, policy in all_policies.items() if policy is policy_fn), None)
+    if name is None:
+        # Unknown callbacks must never collide with a named model's cached route.
+        return _simulate_single_episode(policy_fn, test_orders, seed, custom_cfg, train_max_km)
+    request = dict(model=name, seed=seed, custom=custom_cfg, scale=train_max_km)
+    return route_result("single-trip", RESOURCE_VERSIONS, request,
+        lambda: _simulate_single_episode(policy_fn, test_orders, seed, custom_cfg, train_max_km))
+
+
+def _simulate_single_episode(policy_fn, test_orders, seed: int, custom_cfg=None, train_max_km=None):
     hotspot_frac = custom_cfg["hotspot_frac"] if custom_cfg else 0.15
     if train_max_km is None and "train_orders" in globals():
         train_max_km = float(train_orders["distance_km"].quantile(0.95))
@@ -1024,7 +1044,7 @@ def build_route_map(
 # ==============================================================================
 try:
     with st.spinner("Loading delivery data and trained models..."):
-        train_orders, test_orders, test_meta, catalog_df, all_policies = load_system_resources()
+        train_orders, test_orders, test_meta, catalog_df, all_policies = load_system_resources(RESOURCE_VERSIONS)
 except Exception as exc:
     st.error(f"Failed to load dataset or model checkpoints: {exc}")
     st.stop()
@@ -1128,7 +1148,7 @@ with st.sidebar:
 
     # ---- Step 2: Model ----
     step_head(2, "Choose a route planner")
-    learned_models = ("Deep Q-Network (DQN)", "Double DQN", "Dueling DQN",
+    learned_models = ("Deep Q-Network (DQN)", "Tuned DQN", "Double DQN", "Dueling DQN",
                       "Dueling Double DQN (D3QN)", "Tabular Q-Learning")
     policy_names = [name for name in all_policies if name in learned_models]
     if not policy_names:
@@ -1464,14 +1484,25 @@ has_milestones = bool(record) and any(stage["kind"] == "milestone"
                                       for stage in details["stages"])
 
 
-@st.cache_resource(show_spinner=False)
-def demo_policy(model_name, filename, file_mtime_ns):
+@st.cache_resource(show_spinner=False, max_entries=32)
+def demo_policy(model_name, filename, versions):
     return load_policy(model_name, {"file": filename})
 
 
 def cached_demo_policy(model_name, stage):
-    path = BASE_DIR / "compare" / "checkpoints" / stage["file"]
-    return demo_policy(model_name, stage["file"], path.stat().st_mtime_ns)
+    return demo_policy(model_name, stage["file"], RESOURCE_VERSIONS)
+
+
+def cached_replay(model_name, stage=None):
+    request = dict(model=model_name, stage=stage, seed=int(selected_seed),
+                   custom=custom_cfg, primary_model=primary_model)
+    def compute():
+        if stage is not None:
+            policy = cached_demo_policy(model_name, stage)
+        else:
+            policy = {"shortest": shortest_distance_policy, "fastest": fastest_time_policy}[model_name]
+        return replay(policy, test_orders, primary_sim)
+    return route_result("single-replay", RESOURCE_VERSIONS, request, compute)
 
 
 def stage_options(model_name):
@@ -1516,10 +1547,10 @@ def show_single_tuning_step():
         st.info("The saved single-delivery tuning results are not available on this branch yet.")
         return
 
-    summary = pd.read_csv(summary_path)
-    runs = pd.read_csv(runs_path)
-    validation = pd.read_csv(validation_path)
-    paired = pd.read_csv(paired_path)
+    summary = read_csv(summary_path)
+    runs = read_csv(runs_path)
+    validation = read_csv(validation_path)
+    paired = read_csv(paired_path)
     required = {"map", "model", "success_rate_mean", "on_time_rate_mean",
                 "avg_delivery_time_min_mean", "avg_steps_mean"}
     if not required <= set(summary.columns) or not all(
@@ -1687,7 +1718,7 @@ with tab_compare:
                         continue
                     try:
                         stage = record["models"][model_name]["stages"][0]  # best validated checkpoint
-                        routes[model_name] = replay(cached_demo_policy(model_name, stage), test_orders, primary_sim)
+                        routes[model_name] = cached_replay(model_name, stage)
                     except (ImportError, FileNotFoundError, ValueError, RuntimeError) as exc:
                         unavailable.append(f"{model_name}: {exc}")
                 if unavailable:
@@ -1709,8 +1740,8 @@ with tab_compare:
                             unsafe_allow_html=True)
                 st.caption("Red cells are traffic jams: they slow the rider down but are not walls.")
                 if st.toggle("Also show the two non-AI reference routes", value=False, key="show_ai_benchmarks"):
-                    shortest = replay(shortest_distance_policy, test_orders, primary_sim)
-                    fastest = replay(fastest_time_policy, test_orders, primary_sim)
+                    shortest = cached_replay("shortest")
+                    fastest = cached_replay("fastest")
                     for col, title, route in zip(
                         st.columns(2),
                         ("Greedy · shortest distance", "Dijkstra · fastest time (sees the whole map)"),
@@ -1794,7 +1825,7 @@ with tab_learning:
                                                 value=stage_labels[-1], key=f"learning_stage_{chosen_model}")
             chosen_stage = stages[stage_labels.index(chosen_label)]
             try:
-                selected_route = replay(cached_demo_policy(chosen_model, chosen_stage), test_orders, primary_sim)
+                selected_route = cached_replay(chosen_model, chosen_stage)
                 st.iframe(animation_html(chosen_model, chosen_stage, selected_route), height=480)
             except (ImportError, FileNotFoundError, ValueError, RuntimeError) as exc:
                 st.warning(f"This training stage could not be replayed: {exc}")

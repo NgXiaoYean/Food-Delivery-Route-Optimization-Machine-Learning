@@ -36,6 +36,7 @@ import torch
 from d3qn_multi import sample_configs
 from d3qn_pipeline import DuelingQNetwork, make_d3qn_policy, train_d3qn
 from dqn.dqn_v3 import OBS_DIM_V3
+from dqn.experiments import dataset_hash
 from env import DeliveryEnv, load_orders
 from shared import VAL_SEED_OFFSET, evaluate_policy, split_orders_single_3way
 
@@ -97,6 +98,24 @@ def _load_ckpt(path: Path) -> tuple[DuelingQNetwork, dict]:
     return net, cfg
 
 
+def _validate_checkpoint_config(path: Path, requested: dict) -> None:
+    saved = torch.load(path, map_location="cpu", weights_only=False)
+    if saved.get("config") != requested:
+        raise ValueError(f"Saved config mismatch in {path}. Use a new --result-dir.")
+
+
+def validate_run_cache(out_dir: Path, protocol: dict) -> None:
+    """Never silently mix data, code, settings or evaluation budgets across runs."""
+    path = out_dir / "run_protocol.json"
+    if path.exists():
+        if json.loads(path.read_text(encoding="utf-8")) != protocol:
+            raise ValueError("Saved run protocol differs. Use a new --result-dir; existing evidence is preserved.")
+    elif any(out_dir.iterdir()):
+        raise ValueError("Legacy results have no run protocol. Use --summary to inspect them or a new --result-dir to train.")
+    else:
+        path.write_text(json.dumps(protocol, indent=2), encoding="utf-8")
+
+
 def _search_worker(job):
     arch, config_id, hp, cfg, out_dir_str, eval_episodes = job
     torch.set_num_threads(1)
@@ -105,6 +124,7 @@ def _search_worker(job):
     json_path = out_dir / f"{arch}_search_cfg{config_id}.json"
 
     if json_path.exists() and ckpt_path.exists():
+        _validate_checkpoint_config(ckpt_path, cfg)
         return json.loads(json_path.read_text(encoding="utf-8"))
 
     train_orders, val_orders, _, train_max_km = _load_single_context()
@@ -155,6 +175,7 @@ def _final_seed_worker(job):
     ep_csv = out_dir / f"{arch}_test_seed{seed}_episodes.csv"
 
     if ckpt_path.exists() and seed_csv.exists() and ep_csv.exists():
+        _validate_checkpoint_config(ckpt_path, cfg)
         return pd.read_csv(seed_csv).to_dict("records")
 
     train_orders, _, test_orders, train_max_km = _load_single_context()
@@ -330,18 +351,28 @@ def main() -> None:
     parser.add_argument("--arch", choices=["dueling", "d3qn", "both"], default=None)
     parser.add_argument("--summary", action="store_true", help="Rebuild search_val.csv, final_test.csv, and paired.csv from saved runs")
     parser.add_argument("--quick", action="store_true", help="Small smoke-test budget into d3qn/result_single_quick/")
+    parser.add_argument("--result-dir", type=Path, help="Use a fresh directory for a changed or legacy protocol")
     parser.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 4), help="Parallel worker processes")
     args = parser.parse_args()
 
     if not args.summary and args.arch is None:
         parser.error("Specify --arch {dueling, d3qn, both} or --summary")
 
-    out_dir = BASE_DIR / "d3qn" / ("result_single_quick" if args.quick else "result_single")
+    out_dir = args.result_dir or BASE_DIR / "d3qn" / ("result_single_quick" if args.quick else "result_single")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if not args.summary:
         base_cfg = _build_base_cfg(args.quick)
         eval_episodes = 40 if args.quick else EVAL_EPISODES
+        protocol = dict(
+            version=1, base_cfg=base_cfg, eval_episodes=eval_episodes,
+            candidates=sample_configs(N_CONFIGS, seed=0), n_seeds=N_SEEDS,
+            data_sha256=dataset_hash(BASE_DIR / "data" / "dataset_clean.csv"),
+            source_sha256={name: dataset_hash(BASE_DIR / name) for name in (
+                "d3qn/tune_single_shortlist.py", "d3qn/d3qn_pipeline.py",
+                "d3qn/d3qn_multi.py", "dqn/targets.py", "dqn/dqn_v3.py", "env.py", "shared.py")},
+        )
+        validate_run_cache(out_dir, protocol)
         arches = ["dueling", "d3qn"] if args.arch == "both" else [args.arch]
         for arch in arches:
             run_arch(arch, out_dir, base_cfg, eval_episodes, max(1, args.workers))

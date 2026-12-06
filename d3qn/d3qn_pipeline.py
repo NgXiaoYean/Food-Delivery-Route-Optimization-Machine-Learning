@@ -34,6 +34,7 @@ import torch.nn as nn
 import torch.optim as optim
 
 from dqn.dqn_v2 import QNetwork as StandardMLP, ReplayBuffer
+from dqn.targets import bellman_targets
 from dqn.dqn_v3 import OBS_DIM_V3, features_v3
 from env import DeliveryEnv, load_orders
 from shared import VAL_SEED_OFFSET, evaluate_policy, safe_argmax, split_orders_single_3way
@@ -183,19 +184,7 @@ def train_d3qn(env, cfg: dict, verbose: bool = False):
                 s, a, r, s2, d = buffer.sample(cfg["batch_size"])
                 q = online(s).gather(1, a)
 
-                with torch.no_grad():
-                    if double:
-                        # Double Q-Learning target: online selects action, target evaluates Q-value
-                        if has_dropout:
-                            online.eval()
-                        best_actions = online(s2).argmax(1, keepdim=True)
-                        if has_dropout:
-                            online.train()
-                        best_next = target(s2).gather(1, best_actions)
-                    else:
-                        # Standard DQN / Dueling DQN target: target network both selects and evaluates
-                        best_next = target(s2).max(1, keepdim=True)[0]
-                    y = r + cfg["gamma"] * best_next * (1.0 - d)
+                y = bellman_targets(online, target, s2, r, d, cfg["gamma"], double=double)
 
                 loss = nn.functional.smooth_l1_loss(q, y)
                 optimiser.zero_grad()

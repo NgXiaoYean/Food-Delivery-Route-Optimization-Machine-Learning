@@ -8,6 +8,7 @@ Run from the project root:  streamlit run app.py
 Needs saved models in d3qn/result_multi/ (made by ladder_multi.py and d3qn_multi.py --stage C).
 """
 import sys
+from copy import deepcopy
 from html import escape
 from pathlib import Path
 
@@ -20,6 +21,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
+from ui_cache import app_versions, file_versions, read_csv, route_result
 
 from ui_shared import (answer_card, apply_theme, html_kpi, learn_steps, page_hero,
                        section_title, sidebar_header, step_head)
@@ -67,7 +69,7 @@ st.set_page_config(page_title="Several deliveries", page_icon="📦", layout="wi
 apply_theme()
 
 
-@st.cache_resource(show_spinner="Loading data and trained models ...")
+@st.cache_resource(show_spinner="Loading data and trained models ...", max_entries=2)
 def load_everything(inventory):
     import d3qn_multi as dm
     from ensemble_multi import make_ensemble_policy
@@ -81,7 +83,7 @@ def load_everything(inventory):
     validation_leader = None
     runs_path = RESULT_DIR / "ladder_default_runs.csv"
     if runs_path.exists():
-        runs = pd.read_csv(runs_path)
+        runs = read_csv(runs_path)
         counts = runs.groupby("variant")["seed"].nunique()
         if all(counts.get(name, 0) >= 3 for name in PART_A_MODELS):
             means = runs.groupby("variant")[["success_rate", "on_time_order_rate",
@@ -113,14 +115,11 @@ def load_everything(inventory):
 
 def model_inventory():
     """Refresh cached models when training adds a checkpoint or results file."""
-    return tuple((p.name, p.stat().st_mtime_ns) for p in sorted(
-        [*RESULT_DIR.glob("ladder_default_*.pt"), *RESULT_DIR.glob("d3qn_multi_seed*.pt"),
-         RESULT_DIR / "ladder_default_runs.csv"]
-    ) if p.exists())
+    return app_versions(BASE_DIR, ("d3qn/result_multi",))
 
 
 @st.cache_data(show_spinner=False)
-def map_order_locations():
+def map_order_locations(data_version):
     return test_order_locations(DATA_PATH)
 
 
@@ -173,6 +172,27 @@ def rollout(env, policy, seed, setup):
                 pickup=pickup)
 
 
+def cached_rollout(name, seed, setup, scenario):
+    def compute():
+        # Never mutate a shared cached environment while serving a visitor.
+        base = envs[scenario]
+        if setup["mode"] == "custom":
+            local_env = MultiDeliveryEnv(base.orders, max_km=base.max_km, dynamic=base.dynamic,
+                map_seed=123 if scenario == "Unfamiliar traffic map" else 0,
+                hotspot_frac=setup["hotspot_frac"])
+        else:
+            local_env = deepcopy(base)
+        return rollout(local_env, policies[name], seed, setup)
+    return route_result("multi-trip", RESOURCE_VERSIONS,
+        dict(model=name, seed=seed, setup=setup, scenario=scenario), compute)
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
+def checkpoint_episodes(path, versions):
+    import d3qn_multi as dm
+    return int(dm.load_model(Path(path))[1]["episodes"])
+
+
 def draw(runs, n, size=(6.4, 6.6)):
     ref = next(iter(runs.values()))
     fig, ax = plt.subplots(figsize=size)
@@ -214,8 +234,9 @@ def draw(runs, n, size=(6.4, 6.6)):
 # ==============================================================================
 # SIDEBAR: trip inputs and route-planner choice
 # ==============================================================================
+RESOURCE_VERSIONS = model_inventory()
 try:
-    envs, policies, selected_checkpoints, validation_leader = load_everything(model_inventory())
+    envs, policies, selected_checkpoints, validation_leader = load_everything(RESOURCE_VERSIONS)
     load_error = None
 except Exception as exc:  # missing data or models: tell the user exactly what to run
     envs, policies, selected_checkpoints, validation_leader, load_error = {}, {}, {}, None, exc
@@ -419,7 +440,7 @@ with tab_trip:
                                map_seed=123 if scen_name == "Unfamiliar traffic map" else 0,
                                hotspot_frac=setup["hotspot_frac"])
     try:
-        runs = {name: rollout(env, policies[name], int(seed), setup) for name in chosen}
+        runs = {name: cached_rollout(name, int(seed), setup, scen_name) for name in chosen}
     except ValueError as exc:
         st.error(str(exc))
         runs = {}
@@ -487,7 +508,7 @@ with tab_trip:
         with col_map:
             st.markdown("**Route on the street map**")
             try:
-                locations = map_order_locations() if setup["mode"] == "dataset" else pd.DataFrame()
+                locations = map_order_locations(file_versions([DATA_PATH])) if setup["mode"] == "dataset" else pd.DataFrame()
                 map_html, map_caption = build_map(runs, primary, setup, locations)
                 st.iframe(map_html, height=500)
                 st.markdown(
@@ -614,7 +635,7 @@ def show_design_step():
     if not comparison_path.exists():
         st.info("The four-model validation results have not been saved yet.")
         return
-    comparison = pd.read_csv(comparison_path)
+    comparison = read_csv(comparison_path)
     comparison = comparison[comparison["variant"].isin(PART_A_MODELS)]
     if comparison.empty:
         st.info("No saved results for the four-model validation comparison were found.")
@@ -672,7 +693,7 @@ def show_tuning_step():
         return
     tuned_models = ("Dueling DQN (tuned)", "D3QN (tuned)")
     situations = tuple(SITUATION_NAMES)
-    tuned = pd.read_csv(tuned_path)
+    tuned = read_csv(tuned_path)
     tuned = tuned[tuned["model"].isin(tuned_models) & tuned["scenario"].isin(situations)].copy()
     if not all(set(tuned_models) <= set(tuned.loc[tuned["scenario"] == s, "model"]) for s in situations):
         st.info("The saved tuned comparison is incomplete for one or more situations.")
@@ -751,8 +772,8 @@ with tab_results:
     reference_path = RESULT_DIR / "ensemble_summary.csv"
     if team_path.exists() and reference_path.exists():
         team = pd.concat([
-            pd.read_csv(team_path),
-            pd.read_csv(reference_path).query("model in ['Greedy', 'Planner']"),
+            read_csv(team_path),
+            read_csv(reference_path).query("model in ['Greedy', 'Planner']"),
         ], ignore_index=True)
     else:
         team = None
@@ -797,7 +818,7 @@ with tab_results:
             example_runs = {}
             for name in available_models:
                 try:
-                    example_runs[name] = runs.get(name) or rollout(env, policies[name], int(seed), setup)
+                    example_runs[name] = runs.get(name) or cached_rollout(name, int(seed), setup, scen_name)
                 except ValueError as exc:
                     st.warning(f"{name} could not run on this example: {exc}")
             cols = st.columns(min(4, len(available_models)), gap="small")
@@ -822,7 +843,7 @@ with tab_results:
             for index, name in enumerate(REFERENCE_METHODS):
                 if name not in policies:
                     continue
-                result = runs.get(name) or rollout(env, policies[name], int(seed), setup)
+                result = runs.get(name) or cached_rollout(name, int(seed), setup, scen_name)
                 with reference_cols[index]:
                     with st.container(border=True):
                         st.markdown(f"**{label(name)}**")
@@ -879,23 +900,14 @@ with tab_learning:
         checkpoint_path = Path(selected["path"])
         completed_episodes = None
         try:
-            import d3qn_multi as dm
-            _, saved_config = dm.load_model(checkpoint_path)
-            completed_episodes = int(saved_config["episodes"])
+            completed_episodes = checkpoint_episodes(str(checkpoint_path), file_versions([checkpoint_path]))
             checkpoint_stage = {"label": "Final saved checkpoint", "episode": completed_episodes,
                                 "training_seed": int(selected["seed"])}
             with stage_col:
                 st.selectbox("Available training stage",
                              [f"Final saved checkpoint · {completed_episodes:,} episodes"],
                              key=f"multi_learning_stage_{watch_model}")
-            replay_env = envs[scen_name]
-            if setup["mode"] == "custom":
-                replay_env = MultiDeliveryEnv(
-                    replay_env.orders, max_km=replay_env.max_km, dynamic=is_dynamic,
-                    map_seed=123 if scen_name == "Unfamiliar traffic map" else 0,
-                    hotspot_frac=setup["hotspot_frac"],
-                )
-            watched = rollout(replay_env, policies[watch_model], int(seed), setup)
+            watched = cached_rollout(watch_model, int(seed), setup, scen_name)
             st.iframe(multi_animation_html(watch_model, checkpoint_stage, watched), height=480)
             if watched["pickup"] and watched["pickup"]["steps"]:
                 st.caption("The green pickup route was planned by the reference rule before the AI took "

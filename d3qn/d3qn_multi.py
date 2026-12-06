@@ -2,7 +2,7 @@
 D3QN (Dueling Double DQN) on the MULTI-ORDER environment  --  Part A + Part B + final evidence
 ================================================================================================
 A rider carries 1-3 orders; the agent chooses WHICH customer to reach next and WHICH cells to cross.
-This file is self-contained (it does not import from dqn/), so the old single-order pipeline keeps working.
+The Bellman target helper is shared with the single-order training pipeline.
 
 Three stages (run from the project root):
   Stage A  Part A  architecture comparison on the VALIDATION set:
@@ -40,6 +40,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import torch
+from dqn.targets import bellman_targets
 import torch.nn as nn
 import torch.optim as optim
 
@@ -188,17 +189,7 @@ def train_agent(env, cfg, verbose=False):
                 online.train()
                 s, a, r, s2, d = buffer.sample(cfg["batch_size"])
                 q = online(s).gather(1, a)                  # Q of the action actually taken
-                with torch.no_grad():
-                    if cfg["double"]:
-                        # Double Q-learning: ONLINE net picks the next action, TARGET net scores it
-                        online.eval()
-                        best_a = online(s2).argmax(1, keepdim=True)
-                        online.train()
-                        best_next = target(s2).gather(1, best_a)
-                    else:
-                        # Standard DQN: target net both picks and scores (prone to over-estimation)
-                        best_next = target(s2).max(1, keepdim=True)[0]
-                    y = r + cfg["gamma"] * best_next * (1.0 - d)
+                y = bellman_targets(online, target, s2, r, d, cfg["gamma"], double=cfg["double"])
                 loss = nn.functional.smooth_l1_loss(q, y)   # Huber loss
                 optimiser.zero_grad()
                 loss.backward()
