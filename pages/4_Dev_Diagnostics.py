@@ -78,7 +78,7 @@ def load_dev_resources():
 
         paths = sorted(MULTI_RESULT_DIR.glob("d3qn_multi_seed*.pt"))
         if len(paths) >= 2:
-            multi_policies["D3QN ensemble"] = make_ensemble_policy([dm.load_model(p)[0] for p in paths])
+            multi_policies["D3QN Ensemble"] = make_ensemble_policy([dm.load_model(p)[0] for p in paths])
         runs_csv = MULTI_RESULT_DIR / "ladder_default_runs.csv"
         if runs_csv.exists():
             rdf = pd.read_csv(runs_csv)

@@ -278,14 +278,14 @@ with st.expander("⚖️ Part B: tuned Dueling DQN vs. tuned D3QN (5 seeds × 50
 
 multi_summary = MULTI_RESULT_DIR / "2000trips_ensemble_summary.csv"
 multi_chart = MULTI_RESULT_DIR / "2000trips_ensemble_comparison.png"
-with st.expander("📦 2,000-trip D3QN voting team benchmark"):
+with st.expander("📦 2,000-trip D3QN Ensemble benchmark"):
     if multi_summary.exists():
         summary = read_csv(multi_summary)
         shown = summary[summary["model"].isin(["Greedy", "Planner", "D3QN ensemble"])].copy()
         shown["model"] = shown["model"].replace({
             "Greedy": "Nearest customer first",
             "Planner": "Perfect-knowledge planner",
-            "D3QN ensemble": "D3QN voting team",
+            "D3QN ensemble": "D3QN Ensemble",
         })
         shown = shown[["scenario", "model", "success_rate", "on_time_order_rate", "avg_trip_time_min"]]
         shown.columns = ["Situation", "Planner", "Trips completed (%)", "Orders on time (%)", "Avg trip (min)"]

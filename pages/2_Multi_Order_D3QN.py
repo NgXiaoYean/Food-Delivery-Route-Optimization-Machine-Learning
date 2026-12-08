@@ -47,7 +47,7 @@ TRAFFIC_ICONS = {0: "🟢", 1: "🟡", 2: "🟠", 3: "🔴"}
 WEATHER_ICONS = {0: "☀️", 1: "🌬️", 2: "🌫️", 3: "⛈️"}
 
 METHODS = {
-    "D3QN ensemble": ("D3QN Voting Team", "#dc2626", "Five tuned D3QN models vote together on every turn."),
+    "D3QN ensemble": ("D3QN Ensemble", "#dc2626", "Five tuned D3QN models vote together on every turn."),
     "D3QN": ("D3QN", "#ea580c", "Combines Dueling DQN and Double DQN for multi-stop deliveries."),
     "Dueling DQN": ("Dueling DQN", "#0891b2", "Weighs overall trip difficulty and each turn separately."),
     "Double DQN": ("Double DQN", "#7c3aed", "Double-checks its own turn estimates before moving."),
@@ -74,7 +74,7 @@ SITUATION_NAMES = {
     "new order mid-trip": "New order mid-trip",
     "unseen hotspot map": "Unfamiliar traffic map",
 }
-RESULT_STEPS = ("All 4 AI models", "Top 2 tuned", "5-model voting team")
+RESULT_STEPS = ("All 4 AI models", "Top 2 tuned", "5-model ensemble")
 
 
 def label(name):
@@ -316,13 +316,13 @@ if step_idx == 0:
          "A rider carries up to 3 customer orders in one trip and must decide which customer to visit first."),
         ("🆕", "2. Live mid-trip surprises",
          "We also test what happens when a brand-new order pops up on the rider's phone mid-delivery, or when jams move."),
-        ("🤝", "3. Five AI brains voting",
+        ("🤝", "3. Five-model ensemble",
          "Our top performer combines 5 trained D3QN models that vote on every move, beating the naive nearest-first rule."),
     ])
 
     section_title("Quick guide to the AI names", "Same neural-network family, now trained to juggle multiple customers.")
     beginner_model_guide([
-        ("D3QN Voting Team", "Five separately trained D3QN models vote together on every turn for the most reliable routes.", "Top pick"),
+        ("D3QN Ensemble", "Five separately trained D3QN models vote together on every turn for the most reliable routes.", "Top pick"),
         ("D3QN", "Single Dueling + Double DQN model — strong on both drop-off order and jam avoidance.", None),
         ("Dueling DQN", "Weighs overall trip difficulty separately from each turn.", None),
         ("Double DQN", "Double-checks turn values to reduce over-optimistic choices.", None),
@@ -671,11 +671,11 @@ elif step_idx == 2:
         d3qn, greedy, planner = (normal.loc[n] for n in ("D3QN voting team", "Greedy", "Planner"))
         answer_card(
             "Bottom line",
-            "5-model AI voting teams beat Nearest-first and approach full-map perfection",
-            f"On normal multi-stop trips, the D3QN and Dueling DQN voting teams tied at "
+            "5-model ensembles beat Nearest-first and approach full-map perfection",
+            f"On normal multi-stop trips, the D3QN Ensemble and Dueling DQN Ensemble tied at "
             f"{d3qn['on_time_order_rate'] * 100:.1f}% on-time (100% delivered), beating Nearest-first "
             f"({greedy['on_time_order_rate'] * 100:.1f}%) and coming close to the full-map oracle "
-            f"({planner['on_time_order_rate'] * 100:.1f}%). D3QN edged ahead on mid-trip new orders and unfamiliar maps.",
+            f"({planner['on_time_order_rate'] * 100:.1f}%). D3QN Ensemble edged ahead on mid-trip new orders and unfamiliar maps.",
         )
 
     step_choice = st.segmented_control(
@@ -768,11 +768,11 @@ elif step_idx == 2:
 
     else:
         if team is None:
-            st.info("Voting-team comparison results have not been saved yet.")
+            st.info("Ensemble comparison results have not been saved yet.")
         else:
             keep = {
-                "D3QN voting team": "D3QN Voting Team",
-                "Dueling DQN voting team": "Dueling DQN Voting Team",
+                "D3QN voting team": "D3QN Ensemble",
+                "Dueling DQN voting team": "Dueling DQN Ensemble",
                 "Greedy": "Nearest customer first (rule)",
                 "Planner": "Perfect-knowledge planner",
             }

@@ -35,7 +35,7 @@ FRIENDLY_NAMES = {
     "Double DQN": "Double DQN",
     "Dueling DQN": "Dueling DQN",
     "D3QN": "D3QN",
-    "D3QN ensemble": "D3QN voting team",
+    "D3QN ensemble": "D3QN Ensemble",
     "Greedy (nearest first)": "Nearest customer first",
     "Planner (oracle)": "Perfect-knowledge planner",
 }
