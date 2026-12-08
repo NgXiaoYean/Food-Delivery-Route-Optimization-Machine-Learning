@@ -33,6 +33,7 @@ from ui_shared import (
     sidebar_header,
     step_nav_footer,
     step_progress_bar,
+    trip_chip_html,
 )
 
 RESULT_DIR = BASE_DIR / "d3qn" / "result_multi"
@@ -335,11 +336,19 @@ if not ai_choices:
     ai_choices = list(REFERENCE_METHODS)
 
 P2_STEPS = ("Try a Route", "Compare Agents", "Ensemble & Learning")
+# One fixed display order for the agent picker and the grid cards (this page has no Q-Learning;
+# the D3QN ensemble sits after the single RL agents, before the reference methods).
 COMPARE_POOL = [
-    n for n in ("D3QN ensemble", "D3QN", "Dueling DQN", "Double DQN", "DQN",
-                "Greedy (nearest first)", "Planner (oracle)", "Random")
+    n for n in ("DQN", "Double DQN", "D3QN", "Dueling DQN", "D3QN ensemble",
+                "Planner (oracle)", "Greedy (nearest first)", "Random")
     if n in policy_specs
 ]
+
+
+def in_display_order(names) -> list:
+    """Return the chosen agents sorted into COMPARE_POOL order (unknown names dropped)."""
+    chosen = set(names)
+    return [n for n in COMPARE_POOL if n in chosen]
 
 st.session_state.setdefault("p2_step", 0)
 st.session_state.setdefault("p2_scen_short", "Normal trip")
@@ -349,6 +358,11 @@ st.session_state.setdefault("p2_primary_val", ai_choices[0])
 st.session_state.setdefault("p2_view_val", "🗺️ Street map")
 st.session_state.setdefault("p2_active_seed", 7)
 st.session_state.setdefault("p2_active_setup", {"mode": "dataset", "order_indices": [7, 8], "pickup": {"restaurants": []}})
+st.session_state.setdefault("p2_trip_ui", {
+    "source": "From dataset", "ds_restaurants": 1, "order_indices": [7, 8], "late_index": None,
+    "traffic": 1, "weather": 0, "jam_pct": 15, "custom_restaurants": 1,
+})
+st.session_state.setdefault("p2_show_greedy", True)
 st.session_state.setdefault("p2_ov_all_val", False)
 st.session_state.setdefault("p2_ov_orc_val", False)
 st.session_state.setdefault("p2_bench_val", BENCHMARK_VIEWS[0])
@@ -402,54 +416,76 @@ def p2_trip_dialog():
     cur_v = st.session_state["p2_view_val"]
     p2_view = c4.selectbox("Display view", view_opts, index=view_opts.index(cur_v) if cur_v in view_opts else 0)
 
+    # Source-specific widgets reopen with whatever was last applied (not hard-coded defaults),
+    # so changing only the view or agent doesn't wipe the chosen orders or custom trip.
+    ui = st.session_state["p2_trip_ui"]
     st.divider()
+    source_opts = ["From dataset", "Make my own", "Ready-made test trip"]
     source = st.radio(
         "Order source",
-        ["From dataset", "Make my own", "Ready-made test trip"],
+        source_opts,
+        index=source_opts.index(ui["source"]) if ui["source"] in source_opts else 0,
         horizontal=True,
         label_visibility="collapsed",
     )
+    ui_new = {"source": source}
+
+    def _pick(opts, value, fallback=0):
+        return opts.index(value) if value in opts else min(fallback, len(opts) - 1)
+
     if source == "Ready-made test trip":
         seed = int(st.number_input("Test trip number (0–499)", 0, 499, int(st.session_state["p2_active_seed"]), step=1))
         setup = {"mode": "example"}
     elif source == "From dataset":
         r_col, s_col = st.columns(2)
         if not is_dyn:
+            rest_opts = list(range(1, n_cust + 1))
             n_rest = int(r_col.selectbox(
-                "Pickup restaurants", list(range(1, n_cust + 1)), index=0,
+                "Pickup restaurants", rest_opts, index=_pick(rest_opts, ui["ds_restaurants"]),
                 help="Pick 2 or 3 to include a restaurant-to-restaurant pickup route before deliveries.",
             ))
+            ui_new["ds_restaurants"] = n_rest
         else:
             n_rest = 1
         seed = int(s_col.number_input("Map layout # (0–499)", 0, 499, int(st.session_state["p2_active_seed"]), step=1))
         available = list(range(len(test_orders)))
+        saved_orders = ui["order_indices"]
         selected = []
         for i in range(n_cust):
             choice = st.selectbox(
                 f"Customer {i + 1}", available,
-                index=min(7 + i, len(available) - 1),
+                index=_pick(available, saved_orders[i] if i < len(saved_orders) else None, 7 + i),
                 format_func=lambda idx: order_labels[idx],
                 key=f"p2_dlg_ord_{n_cust}_{i}",
             )
             selected.append(choice)
             available.remove(choice)
         setup = {"mode": "dataset", "order_indices": selected}
+        ui_new["order_indices"] = selected
         if not is_dyn:
             ds_rests = [(4, 3), (4, 6), (6, 6)]
             setup["pickup"] = {"restaurants": ds_rests[:n_rest] if n_rest > 1 else []}
         else:
             setup["late_index"] = st.selectbox(
                 "Mid-trip arriving order", available,
-                index=min(9, len(available) - 1),
+                index=_pick(available, ui["late_index"], 9),
                 format_func=lambda idx: order_labels[idx],
             )
+            ui_new["late_index"] = setup["late_index"]
     else:
+        traffic_opts, weather_opts = list(TRAFFIC), list(WEATHER)
         mc1, mc2 = st.columns(2)
-        t_v = mc1.selectbox("Traffic", list(TRAFFIC), index=1, format_func=lambda x: TRAFFIC[x])
-        w_v = mc2.selectbox("Weather", list(WEATHER), index=0, format_func=lambda x: WEATHER[x])
+        t_v = mc1.selectbox("Traffic", traffic_opts, index=_pick(traffic_opts, ui["traffic"], 1), format_func=lambda x: TRAFFIC[x])
+        w_v = mc2.selectbox("Weather", weather_opts, index=_pick(weather_opts, ui["weather"]), format_func=lambda x: WEATHER[x])
         mc3, mc4 = st.columns(2)
-        jam_pct = mc3.slider("Jam blocks", 0, 50, 15, 5, format="%d%%")
-        n_rest = int(mc4.selectbox("Restaurants", list(range(1, n_cust + 1)), index=0)) if not is_dyn else 1
+        jam_pct = mc3.slider("Jam blocks", 0, 50, int(ui["jam_pct"]), 5, format="%d%%")
+        if not is_dyn:
+            rest_opts = list(range(1, n_cust + 1))
+            n_rest = int(mc4.selectbox("Restaurants", rest_opts, index=_pick(rest_opts, ui["custom_restaurants"])))
+            ui_new["custom_restaurants"] = n_rest
+        else:
+            n_rest = 1
+        ui_new.update(traffic=t_v, weather=w_v, jam_pct=int(jam_pct))
         defaults = [(2, 6), (7, 3), (8, 8)]
         restaurants = [(4, 4), (4, 6), (6, 6)][:n_rest] if not is_dyn else []
         start = restaurants[-1] if restaurants else (4, 4)
@@ -470,6 +506,11 @@ def p2_trip_dialog():
     ov1, ov2 = st.columns(2)
     ov_all = ov1.checkbox("Overlay all 4 RL agents", value=bool(st.session_state["p2_ov_all_val"]))
     ov_orc = ov2.checkbox("Overlay Dijkstra (Oracle)", value=bool(st.session_state["p2_ov_orc_val"]))
+    show_greedy = ov1.checkbox(
+        "Show Greedy route on street map",
+        value=bool(st.session_state["p2_show_greedy"]),
+        help="The Greedy comparison numbers stay either way.",
+    )
 
     if st.button("Apply changes", type="primary", width="stretch"):
         st.session_state["p2_scen_short"] = scen_short
@@ -481,6 +522,8 @@ def p2_trip_dialog():
         st.session_state["p2_active_setup"] = setup
         st.session_state["p2_ov_all_val"] = ov_all
         st.session_state["p2_ov_orc_val"] = ov_orc
+        st.session_state["p2_show_greedy"] = bool(show_greedy)
+        st.session_state["p2_trip_ui"] = {**ui, **ui_new}
         st.rerun()
 
 
@@ -491,15 +534,24 @@ def p2_compare_dialog():
         "Benchmark view", BENCHMARK_VIEWS,
         index=BENCHMARK_VIEWS.index(cur_b) if cur_b in BENCHMARK_VIEWS else 0,
     )
+    # Keyed so the chips can be re-sorted after every add/remove (Streamlit appends new picks at the end).
+    pick_key = "p2_dlg_visual_models"
+    if pick_key not in st.session_state:
+        st.session_state[pick_key] = in_display_order(st.session_state["p2_visual_models"])
+
+    def _keep_order():
+        st.session_state[pick_key] = in_display_order(st.session_state[pick_key])
+
     new_models = st.multiselect(
         "Agents shown on 10×10 grids",
         options=COMPARE_POOL,
-        default=st.session_state["p2_visual_models"],
         format_func=label,
+        key=pick_key,
+        on_change=_keep_order,
     )
     if st.button("Apply", type="primary", width="stretch"):
         st.session_state["p2_bench_val"] = new_b
-        st.session_state["p2_visual_models"] = new_models or list(COMPARE_POOL)
+        st.session_state["p2_visual_models"] = in_display_order(new_models) or list(COMPARE_POOL)
         st.rerun()
 
 
@@ -537,16 +589,18 @@ if step_idx == 0:
     bar_l, bar_r = st.columns([3.5, 1.1], gap="small")
     with bar_l:
         st.markdown(
-            f'<div class="trip-chip">'
-            f'<span>📍 <b>{escape(scen_short)}</b></span>'
-            f'<span>👥 <b>{n_customers} customer{"s" if n_customers != 1 else ""}</b></span>'
-            f'<span>🤖 Agent: <b>{escape(label(primary))}</b></span>'
-            f'<span>{p2_view}</span>'
-            f'</div>',
+            trip_chip_html([
+                ("Trip", scen_short, f'{n_customers} customer{"s" if n_customers != 1 else ""}'),
+                ("Agent", label(primary), ""),
+                ("View", p2_view, ""),
+            ]),
             unsafe_allow_html=True,
         )
     with bar_r:
         if st.button("⚙️ Change trip", width="stretch", key="p2_open_trip_dlg"):
+            # Drop customer picks left by a cancelled (✕) dialog so it reopens with the applied trip.
+            for k in [k for k in st.session_state if str(k).startswith("p2_dlg_ord_")]:
+                del st.session_state[k]
             p2_trip_dialog()
 
     chosen = list(dict.fromkeys(
@@ -624,8 +678,12 @@ if step_idx == 0:
                 try:
                     import json as _json
                     locations = map_order_locations(file_versions([DATA_PATH])) if setup["mode"] == "dataset" else pd.DataFrame()
-                    m_key = (scen_name, seed, primary, tuple(chosen), _json.dumps(setup, sort_keys=True))
-                    map_html = cached_multi_map_html(RESOURCE_VERSIONS, m_key, runs, primary, setup, locations)
+                    show_greedy = bool(st.session_state["p2_show_greedy"])
+                    map_runs = runs if show_greedy else {
+                        k: v for k, v in runs.items() if k != "Greedy (nearest first)" or k == primary
+                    }
+                    m_key = (scen_name, seed, primary, tuple(map_runs), _json.dumps(setup, sort_keys=True))
+                    map_html = cached_multi_map_html(RESOURCE_VERSIONS, m_key, map_runs, primary, setup, locations)
                     st.iframe(map_html, height=480)
                     st.markdown(
                         '<div class="real-sim">'
@@ -729,6 +787,8 @@ elif step_idx == 1:
     with h_r:
         st.write("")
         if st.button("⚙️ Options", width="stretch", key="p2_open_cmp_dlg"):
+            # Drop any draft left by a cancelled (✕) dialog so it reopens with the applied picks.
+            st.session_state.pop("p2_dlg_visual_models", None)
             p2_compare_dialog()
 
     team_path = RESULT_DIR / "voting_teams_500_summary.csv"
@@ -880,9 +940,9 @@ elif step_idx == 1:
     st.divider()
     section_title(
         "Visual grid comparison on your Step 1 trip",
-        "RL agents beside Greedy (Nearest-first), Dijkstra (Oracle), and Random.",
+        "RL agents beside Dijkstra (Oracle), Greedy (Nearest-first), and Random.",
     )
-    picked_multi = st.session_state["p2_visual_models"]
+    picked_multi = in_display_order(st.session_state["p2_visual_models"])
     if picked_multi:
         vis_runs = {}
         for name in picked_multi:
