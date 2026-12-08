@@ -8,8 +8,7 @@ The raw Kaggle CSV is not redistributed here; download it as `data/zomato_datase
 
 ## 🎬 Demo Video
 
-> [▶ Watch Walkthrough Video (`demo/demo.mp4`)](demo/demo.mp4)
-> *(Drop your `.mp4` at `demo/demo.mp4`, or drag-and-drop it into GitHub's README editor for an inline video player.)*
+> [▶ Watch Walkthrough Video `https://github.com/user-attachments/assets/4f7153dd-33f9-4c8d-892e-1278d41dd3f9`]
 
 ---
 
