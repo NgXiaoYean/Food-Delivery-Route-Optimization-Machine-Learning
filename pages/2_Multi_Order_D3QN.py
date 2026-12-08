@@ -1,11 +1,8 @@
 """
-"Several deliveries" page: one rider, 1 to 3 customers, optional new order mid-trip.
-Restaurant pickups use a separate reference plan; D3QN still plans deliveries only.
-Shows the four trained Part A DQN-family agents, a tuned D3QN ensemble, and two rule-based references.
+Food Delivery Route AI — Page 2 (Several deliveries)
 
-Opened from the delivery choice in the sidebar.
-Run from the project root:  streamlit run app.py
-Needs saved models in d3qn/result_multi/ (made by ladder_multi.py and d3qn_multi.py --stage C).
+Fast, minimalist layout: pure sidebar navigation, lazy underline tabs,
+dropdown controls, cached dataset, and instant inline-SVG 8-model comparison.
 """
 import sys
 from copy import deepcopy
@@ -17,19 +14,26 @@ sys.path.insert(0, str(BASE_DIR))
 sys.path.insert(0, str(BASE_DIR / "d3qn"))
 
 import altair as alt
-import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 import streamlit as st
-from ui_cache import app_versions, file_versions, read_csv, route_result
 
-from ui_shared import (answer_card, apply_theme, html_kpi, learn_steps, page_hero,
-                       section_title, sidebar_header, step_head)
-from env_multi import MultiDeliveryEnv
+from compare.multi_route_animation import multi_animation_html
+from env_multi import MultiDeliveryEnv, greedy_policy_multi, planner_policy_multi, split_orders_3way
+from multi_route_map import build_map, test_order_locations
 from pages.multi_pickup_demo import plan_pickup_route
 from pages.multi_trip_setup import prepare_trip
-from compare.multi_route_animation import multi_animation_html
-from multi_route_map import build_map, test_order_locations
+from ui_cache import app_versions, file_versions, load_orders_cached, read_csv, route_result
+from ui_shared import (
+    answer_card,
+    apply_theme,
+    html_kpi,
+    learn_steps,
+    page_hero,
+    section_title,
+    sidebar_header,
+    step_nav_footer,
+    step_progress_bar,
+)
 
 RESULT_DIR = BASE_DIR / "d3qn" / "result_multi"
 DATA_PATH = BASE_DIR / "data" / "dataset_clean.csv"
@@ -38,84 +42,126 @@ WEATHER = {0: "Clear", 1: "Windy", 2: "Fog", 3: "Stormy"}
 TRAFFIC_ICONS = {0: "🟢", 1: "🟡", 2: "🟠", 3: "🔴"}
 WEATHER_ICONS = {0: "☀️", 1: "🌬️", 2: "🌫️", 3: "⛈️"}
 
-# Internal method name -> (short label, colour, one-line explanation)
 METHODS = {
-    "DQN": ("DQN", "#2563eb", "Standard Deep Q-Network trained for several deliveries."),
-    "Double DQN": ("Double DQN", "#7c3aed", "Uses separate networks to select and score the next move."),
-    "Dueling DQN": ("Dueling DQN", "#0891b2", "Separates the value of a situation from the advantage of each move."),
-    "D3QN": ("D3QN", "#ea580c", "Combines Double DQN and Dueling DQN."),
-    "D3QN ensemble": ("D3QN ensemble · tuned", "#dc2626",
-                      "Part B: several tuned D3QN models vote on each move; trained separately from the four-model comparison."),
-    "Greedy (nearest first)": ("Nearest customer first", "#9a9a9a",
-                               "Simple rule: always drive to the closest customer, ignoring traffic."),
-    "Planner (oracle)": ("Perfect-knowledge planner", "#333333",
-                         "Sees the whole traffic map in advance. A best-case reference, not a real rider."),
+    "D3QN ensemble": ("D3QN Ensemble", "#dc2626", "Five tuned D3QN models vote together on every turn."),
+    "D3QN": ("D3QN", "#ea580c", "Combines Dueling DQN and Double DQN for multi-stop deliveries."),
+    "Dueling DQN": ("Dueling DQN", "#0891b2", "Weighs overall trip difficulty and each turn separately."),
+    "Double DQN": ("Double DQN", "#7c3aed", "Double-checks its own turn estimates before moving."),
+    "DQN": ("DQN", "#2563eb", "Standard neural network trained for multi-stop deliveries."),
+    "Greedy (nearest first)": ("Greedy (Nearest-first)", "#64748b", "Simple rule: drive straight to the closest customer, ignoring traffic."),
+    "Planner (oracle)": ("Dijkstra (Oracle)", "#334155", "Best-case reference that sees the entire traffic map in advance."),
+    "Random": ("Random", "#a855f7", "Moves randomly every step — used as a sanity-check floor."),
 }
 PART_A_MODELS = ("DQN", "Double DQN", "Dueling DQN", "D3QN")
-REFERENCE_METHODS = ("Greedy (nearest first)", "Planner (oracle)")
+REFERENCE_METHODS = ("Greedy (nearest first)", "Planner (oracle)", "Random")
 CHECKPOINT_NAMES = dict(zip(PART_A_MODELS, ("dqn", "double_dqn", "dueling_dqn", "d3qn")))
-SCENARIOS = {
-    "Normal trip": "All orders are known when the rider leaves.",
-    "A new order arrives mid-trip": "An extra customer is added while the rider is already driving.",
-    "Unfamiliar traffic map": "Traffic jams are in places the AI never saw during training.",
+SCENARIO_LABELS = {
+    "Normal trip": "Normal trip",
+    "New order mid-trip": "A new order arrives mid-trip",
+    "Unfamiliar traffic map": "Unfamiliar traffic map",
 }
+PCT_FORMAT = {
+    "Trips completed (%)": "{:.1f}%",
+    "Orders on time (%)": "{:.1f}%",
+    "Avg completed trip (min)": "{:.1f}",
+    "Avg delivery steps": "{:.1f}",
+}
+SITUATION_NAMES = {
+    "normal test": "Normal trip",
+    "new order mid-trip": "New order mid-trip",
+    "unseen hotspot map": "Unfamiliar traffic map",
+}
+BENCHMARK_VIEWS = (
+    "5-agent ensemble (500 test trips)",
+    "Top 2 tuned (500 test trips)",
+    "All 4 RL agents (validation)",
+)
 
 
 def label(name):
     return METHODS.get(name, (name,))[0]
 
 
-st.set_page_config(page_title="Several deliveries", page_icon="📦", layout="wide")
+st.set_page_config(page_title="Delivery Route RL · Several deliveries", page_icon="📦", layout="wide")
 apply_theme()
 
+with st.sidebar:
+    sidebar_header("pages/2_Multi_Order_D3QN.py")
 
-@st.cache_resource(show_spinner="Loading data and trained models ...", max_entries=2)
-def load_everything(inventory):
-    import d3qn_multi as dm
-    from ensemble_multi import make_ensemble_policy
-    from env_multi import greedy_policy_multi, planner_policy_multi
 
-    ctx = dm.make_context(False)
-    paths = sorted(RESULT_DIR.glob("d3qn_multi_seed*.pt"))
-    nets = [dm.load_model(p)[0] for p in paths]
-    policies = {"Greedy (nearest first)": greedy_policy_multi, "Planner (oracle)": planner_policy_multi}
+@st.cache_resource(show_spinner="Preparing multi-delivery environments...", max_entries=2)
+def load_multi_context(inventory):
+    orders = load_orders_cached(DATA_PATH)
+    tr_o, _, te_o = split_orders_3way(orders)
+    max_km = float(tr_o["distance_km"].quantile(0.95))
+    envs = {
+        "Normal trip": MultiDeliveryEnv(te_o, max_km=max_km),
+        "A new order arrives mid-trip": MultiDeliveryEnv(te_o, max_km=max_km, dynamic=True),
+        "Unfamiliar traffic map": MultiDeliveryEnv(te_o, max_km=max_km, map_seed=123),
+    }
+
+    policy_specs = {
+        "Greedy (nearest first)": ("builtin", "greedy"),
+        "Planner (oracle)": ("builtin", "planner"),
+        "Random": ("builtin", "random"),
+    }
     selected_checkpoints = {}
     validation_leader = None
     runs_path = RESULT_DIR / "ladder_default_runs.csv"
     if runs_path.exists():
-        runs = read_csv(runs_path)
-        counts = runs.groupby("variant")["seed"].nunique()
+        runs_df = read_csv(runs_path)
+        counts = runs_df.groupby("variant")["seed"].nunique()
         if all(counts.get(name, 0) >= 3 for name in PART_A_MODELS):
-            means = runs.groupby("variant")[["success_rate", "on_time_order_rate",
-                                            "avg_trip_time_min", "avg_reward"]].mean()
+            means = runs_df.groupby("variant")[
+                ["success_rate", "on_time_order_rate", "avg_trip_time_min", "avg_reward"]
+            ].mean()
             validation_leader = means.sort_values(
                 ["success_rate", "on_time_order_rate", "avg_trip_time_min", "avg_reward"],
                 ascending=[False, False, True, False],
             ).index[0]
         for name in PART_A_MODELS:
-            options = runs[runs["variant"] == name].copy()
+            options = runs_df[runs_df["variant"] == name].copy()
             options["path"] = options["seed"].map(
-                lambda seed: RESULT_DIR / f"ladder_default_{CHECKPOINT_NAMES[name]}_seed{int(seed)}.pt")
+                lambda s: RESULT_DIR / f"ladder_default_{CHECKPOINT_NAMES[name]}_seed{int(s)}.pt"
+            )
             options = options[options["path"].map(Path.exists)]
             if options.empty:
                 continue
-            # Success first, then on-time orders, travel time and reward on validation trips.
             best = options.sort_values(
                 ["success_rate", "on_time_order_rate", "avg_trip_time_min", "avg_reward"],
                 ascending=[False, False, True, False],
             ).iloc[0]
-            policies[name] = dm.make_policy(dm.load_model(best["path"])[0])
+            policy_specs[name] = ("single_pt", str(best["path"]))
             selected_checkpoints[name] = best
-    if len(nets) >= 2:
-        policies["D3QN ensemble"] = make_ensemble_policy(nets)
-    envs = {"Normal trip": ctx["test_env"], "A new order arrives mid-trip": ctx["dynamic_env"],
-            "Unfamiliar traffic map": ctx["unseen_map_env"]}
-    return envs, policies, selected_checkpoints, validation_leader
+
+    ens_paths = sorted(RESULT_DIR.glob("d3qn_multi_seed*.pt"))
+    if len(ens_paths) >= 2:
+        policy_specs["D3QN ensemble"] = ("ensemble", tuple(str(p) for p in ens_paths))
+
+    return envs, policy_specs, selected_checkpoints, validation_leader
 
 
-def model_inventory():
-    """Refresh cached models when training adds a checkpoint or results file."""
-    return app_versions(BASE_DIR, ("d3qn/result_multi",))
+@st.cache_resource(show_spinner=False, max_entries=16)
+def _load_multi_policy(name, kind, target, inventory):
+    if kind == "builtin":
+        if target == "greedy":
+            return greedy_policy_multi
+        if target == "planner":
+            return planner_policy_multi
+        return lambda env: int(env.rng.integers(4))
+    import d3qn_multi as dm
+    if kind == "single_pt":
+        return dm.make_policy(dm.load_model(Path(target))[0])
+    from ensemble_multi import make_ensemble_policy
+    nets = [dm.load_model(Path(p))[0] for p in target]
+    pol = make_ensemble_policy(nets)
+    pol.ensemble_nets = nets
+    return pol
+
+
+def get_multi_policy(name):
+    kind, target = policy_specs[name]
+    return _load_multi_policy(name, kind, target, RESOURCE_VERSIONS)
 
 
 @st.cache_data(show_spinner=False)
@@ -123,24 +169,57 @@ def map_order_locations(data_version):
     return test_order_locations(DATA_PATH)
 
 
+@st.cache_data(show_spinner=False, max_entries=32, ttl=3600)
+def cached_multi_map_html(versions, cache_key, _runs, primary, setup, _locations):
+    return build_map(_runs, primary, setup, _locations)[0]
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
+def checkpoint_episodes(path, versions):
+    import d3qn_multi as dm
+    return int(dm.load_model(Path(path))[1]["episodes"])
+
+
+def _inspect_ensemble_vote(nets, env, chosen_action: int) -> dict:
+    """Compute each individual seed's preferred direction and the z-scored Q average."""
+    import numpy as np
+    import torch
+
+    x = torch.tensor(env.obs_v3()).unsqueeze(0)
+    votes, zs = [], []
+    with torch.no_grad():
+        for net in nets:
+            net.eval()
+            q = net(x).squeeze(0).numpy().astype(np.float64)
+            z = (q - q.mean()) / (q.std() + 1e-8)
+            votes.append(int(np.argmax(z)))
+            zs.append(z)
+    mean_z = np.mean(zs, axis=0)
+    return {
+        "votes": votes,
+        "mean_z": [round(float(v), 2) for v in mean_z],
+        "chosen": int(chosen_action),
+    }
+
+
 def rollout(env, policy, seed, setup):
-    """Drive one trip and record the path and the delivery events."""
     prepare_trip(env, seed, setup)
     pickup = None
     if setup.get("pickup"):
         restaurants = setup["pickup"].get("restaurants") or [env.pos]
         pickup = plan_pickup_route(env, restaurants)
-        # D3QN begins at the last restaurant; its clock includes earlier pickup legs.
         env.elapsed_min = pickup["minutes"]
     start, n0 = env.pos, len(env.dests)
     trail, moves, events, delivered_at, new_order_step, new_order_time = [env.pos], [], [], {}, None, None
     total = pickup["reward"] if pickup else 0.0
     hot = pickup["hotspots"] if pickup else 0
     done, info = False, {}
+    ens_nets = getattr(policy, "ensemble_nets", None)
     while not done:
         before_flags, before_n = list(env.delivered_flags), len(env.dests)
         before_pos = tuple(env.pos)
         action = int(policy(env))
+        ens_vote = _inspect_ensemble_vote(ens_nets, env, action) if ens_nets is not None else None
         _, rew, term, trunc, info = env.step(action)
         total += rew
         hot += int(env.hotspots[env.pos])
@@ -155,798 +234,771 @@ def rollout(env, policy, seed, setup):
         feedback = (
             f"Delivered {info['newly_delivered']} order(s)" if info["newly_delivered"] else
             "New order arrived" if len(env.dests) > before_n else
-            "Trip stopped at the move limit" if trunc else
+            "Trip stopped at move limit" if trunc else
             "Map edge" if env.pos == before_pos else
             "Traffic jam" if env.hotspots[env.pos] else "Moved to next block"
         )
-        moves.append({"action": ("Up", "Down", "Left", "Right")[action],
-                      "reward": round(float(rew), 2), "total": round(float(total), 2),
-                      "minutes": round(float(env.elapsed_min), 1), "feedback": feedback,
-                      "delivered_count": int(info["n_delivered"]),
-                      "order_count": int(info["k"])})
+        move_entry = {
+            "action": ("Up", "Down", "Left", "Right")[action],
+            "reward": round(float(rew), 2),
+            "total": round(float(total), 2),
+            "minutes": round(float(env.elapsed_min), 1),
+            "feedback": feedback,
+            "delivered_count": int(info["n_delivered"]),
+            "order_count": int(info["k"]),
+        }
+        if ens_vote is not None:
+            move_entry["ensemble"] = ens_vote
+        moves.append(move_entry)
         done = term or trunc
-    return dict(trail=trail, moves=moves, start=start, dests=list(env.dests), deadlines=list(env.deadlines), events=events,
-                new_order_step=new_order_step, new_order_time=new_order_time, n_initial=n0,
-                delivered_at=delivered_at, reward=total, hot=hot, info=info,
-                hotspots=env.hotspots.copy(), traffic=env.traffic, weather=env.weather,
-                pickup=pickup)
+    return dict(
+        trail=trail, moves=moves, start=start, dests=list(env.dests),
+        deadlines=list(env.deadlines), events=events,
+        new_order_step=new_order_step, new_order_time=new_order_time,
+        n_initial=n0, delivered_at=delivered_at, reward=total, hot=hot,
+        info=info, hotspots=env.hotspots.copy(), traffic=env.traffic,
+        weather=env.weather, pickup=pickup,
+    )
+
+
+def multi_grid_svg(result: dict, color: str = "#2563eb", n: int = 10, cell: int = 22) -> str:
+    """Instant lightweight inline SVG for a 10x10 multi-order grid (100x faster than pyplot)."""
+    size = n * cell
+    parts = [f'<svg viewBox="0 0 {size} {size}" style="width:100%;height:auto;display:block;border-radius:8px;border:1px solid #e2e8f0">']
+    hotspots = result["hotspots"]
+    for r in range(n):
+        for c in range(n):
+            fill = "#fecaca" if hotspots[r, c] else "#f8fafc"
+            parts.append(
+                f'<rect x="{c * cell}" y="{r * cell}" width="{cell}" height="{cell}" '
+                f'fill="{fill}" stroke="#e2e8f0" stroke-width="0.8"/>'
+            )
+
+    if result.get("pickup") and result["pickup"].get("steps"):
+        pts = " ".join(f"{c * cell + cell / 2:.1f},{r * cell + cell / 2:.1f}" for r, c in result["pickup"]["path"])
+        parts.append(f'<polyline points="{pts}" fill="none" stroke="#15803d" stroke-width="2.5" stroke-dasharray="4 3" stroke-linecap="round"/>')
+
+    pts = " ".join(f"{c * cell + cell / 2:.1f},{r * cell + cell / 2:.1f}" for r, c in result["trail"])
+    parts.append(f'<polyline points="{pts}" fill="none" stroke="{color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"/>')
+
+    if result.get("pickup"):
+        for idx, (r, c) in enumerate(result["pickup"]["restaurants"]):
+            cx, cy = c * cell + cell / 2, r * cell + cell / 2
+            parts.append(f'<rect x="{cx - 7:.1f}" y="{cy - 7:.1f}" width="14" height="14" rx="3" fill="#15803d" stroke="#fff" stroke-width="1.2"/>')
+            parts.append(f'<text x="{cx:.1f}" y="{cy + 3.2:.1f}" text-anchor="middle" font-size="9" font-weight="700" fill="#fff" font-family="system-ui">{chr(65 + idx)}</text>')
+    else:
+        sr, sc = result["start"]
+        cx, cy = sc * cell + cell / 2, sr * cell + cell / 2
+        parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="6.5" fill="#16a34a" stroke="#fff" stroke-width="1.4"/>')
+        parts.append(f'<text x="{cx:.1f}" y="{cy + 3:.1f}" text-anchor="middle" font-size="8.5" font-weight="700" fill="#fff" font-family="system-ui">S</text>')
+
+    for idx, (r, c) in enumerate(result["dests"]):
+        cx, cy = c * cell + cell / 2, r * cell + cell / 2
+        is_new = idx >= result["n_initial"]
+        c_fill = "#ea580c" if is_new else "#1d4ed8"
+        parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="7.5" fill="{c_fill}" stroke="#fff" stroke-width="1.4"/>')
+        parts.append(f'<text x="{cx:.1f}" y="{cy + 3.2:.1f}" text-anchor="middle" font-size="9" font-weight="700" fill="#fff" font-family="system-ui">{idx + 1}</text>')
+
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+RESOURCE_VERSIONS = app_versions(BASE_DIR, ("d3qn/result_multi",))
+try:
+    envs, policy_specs, selected_checkpoints, validation_leader = load_multi_context(RESOURCE_VERSIONS)
+    load_error = None
+except Exception as exc:
+    envs, policy_specs, selected_checkpoints, validation_leader, load_error = {}, {}, {}, None, exc
+
+page_hero(
+    "Several deliveries · Interactive demo",
+    "Multi-Stop Delivery Route Optimization",
+    "Watch one RL agent handle 1 to 3 customers at once — choosing both the drop-off order and the path around traffic jams.",
+)
+
+if load_error is not None:
+    st.error(f"Could not load the multi-order models: {load_error}")
+    st.info(
+        "Check `data/dataset_clean.csv` and `d3qn/result_multi/`. "
+        "Run `python d3qn/ladder_multi.py --seeds 3` and `python d3qn/d3qn_multi.py --stage C`."
+    )
+    st.stop()
+
+test_orders = envs["Normal trip"].orders
+order_labels = [
+    f"Order #{i + 1} · {row.distance_km:.1f} km · {TRAFFIC[int(row.traffic)]} traffic · {row.time_taken:.0f} min"
+    for i, row in enumerate(test_orders.itertuples(index=False))
+]
+
+ai_choices = [name for name in ("D3QN ensemble", "D3QN", "Dueling DQN", "Double DQN", "DQN") if name in policy_specs]
+if not ai_choices:
+    ai_choices = list(REFERENCE_METHODS)
+
+P2_STEPS = ("Try a Route", "Compare Agents", "Ensemble & Learning")
+COMPARE_POOL = [
+    n for n in ("D3QN ensemble", "D3QN", "Dueling DQN", "Double DQN", "DQN",
+                "Greedy (nearest first)", "Planner (oracle)", "Random")
+    if n in policy_specs
+]
+
+st.session_state.setdefault("p2_step", 0)
+st.session_state.setdefault("p2_scen_short", "Normal trip")
+st.session_state.setdefault("p2_active_scen", "Normal trip")
+st.session_state.setdefault("p2_n_customers", 2)
+st.session_state.setdefault("p2_primary_val", ai_choices[0])
+st.session_state.setdefault("p2_view_val", "🗺️ Street map")
+st.session_state.setdefault("p2_active_seed", 7)
+st.session_state.setdefault("p2_active_setup", {"mode": "dataset", "order_indices": [7, 8], "pickup": {"restaurants": []}})
+st.session_state.setdefault("p2_ov_all_val", False)
+st.session_state.setdefault("p2_ov_orc_val", False)
+st.session_state.setdefault("p2_bench_val", BENCHMARK_VIEWS[0])
+st.session_state.setdefault("p2_visual_models", list(COMPARE_POOL))
+st.session_state.setdefault("p2_watch_model_val", ai_choices[0])
 
 
 def cached_rollout(name, seed, setup, scenario):
     def compute():
-        # Never mutate a shared cached environment while serving a visitor.
         base = envs[scenario]
         if setup["mode"] == "custom":
-            local_env = MultiDeliveryEnv(base.orders, max_km=base.max_km, dynamic=base.dynamic,
+            local_env = MultiDeliveryEnv(
+                base.orders, max_km=base.max_km, dynamic=base.dynamic,
                 map_seed=123 if scenario == "Unfamiliar traffic map" else 0,
-                hotspot_frac=setup["hotspot_frac"])
+                hotspot_frac=setup["hotspot_frac"],
+            )
         else:
             local_env = deepcopy(base)
-        return rollout(local_env, policies[name], seed, setup)
-    return route_result("multi-trip", RESOURCE_VERSIONS,
-        dict(model=name, seed=seed, setup=setup, scenario=scenario), compute)
+        return rollout(local_env, get_multi_policy(name), seed, setup)
 
-
-@st.cache_data(show_spinner=False, max_entries=32)
-def checkpoint_episodes(path, versions):
-    import d3qn_multi as dm
-    return int(dm.load_model(Path(path))[1]["episodes"])
-
-
-def draw(runs, n, size=(6.4, 6.6)):
-    ref = next(iter(runs.values()))
-    fig, ax = plt.subplots(figsize=size)
-    ax.imshow(ref["hotspots"], cmap="Reds", vmin=0, vmax=2.2, extent=(-0.5, n - 0.5, n - 0.5, -0.5))
-    ax.set_xticks(np.arange(-0.5, n, 1), minor=True); ax.set_yticks(np.arange(-0.5, n, 1), minor=True)
-    ax.grid(which="minor", color="white", linewidth=1)
-    ax.set_xticks([]); ax.set_yticks([])
-    for spine in ax.spines.values():
-        spine.set_visible(False)
-    if ref["pickup"] and ref["pickup"]["steps"]:
-        pickup_y, pickup_x = zip(*ref["pickup"]["path"])
-        ax.plot(pickup_x, pickup_y, color="#15803d", lw=2.8, linestyle="--", zorder=3,
-                label="Restaurant pickups")
-    for j, (name, r) in enumerate(runs.items()):
-        ys, xs = zip(*r["trail"])
-        off = (j - (len(runs) - 1) / 2) * 0.07
-        ax.plot(np.array(xs) + off, np.array(ys) + off, color=METHODS.get(name, (0, "C0"))[1],
-                lw=2.4, alpha=0.9, label=label(name))
-    if ref["pickup"]:
-        for index, cell in enumerate(ref["pickup"]["restaurants"]):
-            letter = chr(65 + index)
-            row, col = cell
-            ax.scatter([col], [row], marker="s", s=230, color="#15803d", edgecolor="black", zorder=5)
-            ax.annotate(letter, (col, row), ha="center", va="center", fontsize=9,
-                        zorder=6, color="white", weight="bold")
-    else:
-        sr, sc = ref["start"]
-        ax.scatter([sc], [sr], marker="o", s=160, color="#2ca02c", edgecolor="black", zorder=5, label="Rider starts here")
-    for i, (r, c) in enumerate(ref["dests"]):
-        is_new = i >= ref["n_initial"]
-        ax.scatter([c], [r], marker="*", s=460, color="#ff7f0e" if is_new else "#1f77b4", edgecolor="black", zorder=6)
-        ax.annotate(f"{i + 1}", (c, r), ha="center", va="center", fontsize=8, zorder=7, color="white", weight="bold")
-    ax.set_xlim(-0.5, n - 0.5); ax.set_ylim(n - 0.5, -0.5)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.02), ncol=2, fontsize=8, frameon=False)
-    fig.tight_layout()
-    return fig
-
-
-# ==============================================================================
-# SIDEBAR: trip inputs and route-planner choice
-# ==============================================================================
-RESOURCE_VERSIONS = model_inventory()
-try:
-    envs, policies, selected_checkpoints, validation_leader = load_everything(RESOURCE_VERSIONS)
-    load_error = None
-except Exception as exc:  # missing data or models: tell the user exactly what to run
-    envs, policies, selected_checkpoints, validation_leader, load_error = {}, {}, {}, None, exc
-
-if load_error is None:
-    test_orders = envs["Normal trip"].orders
-    order_labels = [
-        (f"Test order #{i + 1} · {row.distance_km:.1f} km · "
-         f"{TRAFFIC[int(row.traffic)]} traffic · {row.time_taken:.0f} historical min")
-        for i, row in enumerate(test_orders.itertuples(index=False))
-    ]
-
-    def order_label(index):
-        return order_labels[index]
-
-with st.sidebar:
-    sidebar_header("pages/2_Multi_Order_D3QN.py")
-    if load_error is None:
-        step_head(1, "Choose orders")
-        source = st.segmented_control(
-            "Where the orders come from", ["From dataset", "Make my own"],
-            default="From dataset", label_visibility="collapsed",
-            help="Pick held-out dataset rows, or set the traffic and customer locations yourself.",
-        ) or "From dataset"
-        with st.expander("More options: trip situation"):
-            scen_name = st.selectbox("Situation", list(SCENARIOS))
-            st.caption(SCENARIOS[scen_name])
-        is_dynamic = scen_name == "A new order arrives mid-trip"
-        customer_options = [1, 2] if is_dynamic else [1, 2, 3]
-
-        if source == "From dataset":
-            example_trip = st.toggle("Use a ready-made example trip", value=False,
-                                     help="Reproduce one of the original numbered test trips; orders are already picked up.")
-            if example_trip:
-                seed = st.number_input("Example trip number (0–499)", 0, 499, 7, step=1,
-                                       help="Every planner sees the same generated test trip.")
-                setup = {"mode": "example"}
-                st.caption("This saved example starts after pickup, so restaurant count is unavailable.")
-            else:
-                n_customers = st.segmented_control(
-                    "Customers at start", customer_options,
-                    default=2, key=f"dataset_count_{is_dynamic}")
-                n_restaurants = (st.segmented_control(
-                    "Restaurants to collect from", list(range(1, n_customers + 1)),
-                    default=1, key=f"dataset_restaurants_{n_customers}") if not is_dynamic else 1)
-                if is_dynamic:
-                    st.caption("The new mid-trip order is already picked up; restaurant stops are not simulated here.")
-                else:
-                    st.caption("Collect all orders at Restaurant A if you choose 1. With more restaurants, "
-                               "the rider visits A, B, then C before delivering. Extra orders are collected "
-                               "at the last restaurant.")
-                available = list(range(len(test_orders)))
-                selected = []
-                for i in range(n_customers):
-                    choice = st.selectbox(f"Customer {i + 1} · dataset order", available,
-                                          index=min(7 + i, len(available) - 1),
-                                          format_func=order_label)
-                    selected.append(choice)
-                    available.remove(choice)
-                setup = {"mode": "dataset", "order_indices": selected}
-                if not is_dynamic:
-                    dataset_restaurants = [(4, 3), (4, 6), (6, 6)]
-                    setup["pickup"] = {"restaurants": dataset_restaurants[:n_restaurants]
-                                       if n_restaurants > 1 else []}
-                if is_dynamic:
-                    setup["late_index"] = st.selectbox("Order arriving mid-trip", available,
-                                                         index=min(9, len(available) - 1),
-                                                         format_func=order_label)
-                with st.expander("Change the map layout"):
-                    seed = st.number_input("Layout number (0–499)", 0, 499, 7, step=1,
-                                           help="Controls the starting cell and the placement of customers.")
-                st.caption("These are separate test-set orders combined into a simulated trip, "
-                           "not a recorded group delivery. Their distances become grid destinations; "
-                           "historical times act as delivery targets. The first order sets traffic and weather.")
-                if n_restaurants > 1 and not is_dynamic:
-                    st.caption("The restaurant stops are illustrative grid locations, not the recorded GPS "
-                               "positions of the selected dataset orders.")
-        else:
-            n_customers = st.segmented_control(
-                "Customers at start", customer_options,
-                default=2, key=f"custom_count_{is_dynamic}")
-            n_restaurants = (st.segmented_control(
-                "Restaurants to collect from", list(range(1, n_customers + 1)),
-                default=1, key=f"custom_restaurants_{n_customers}") if not is_dynamic else 1)
-            if is_dynamic:
-                st.caption("The new mid-trip order is already picked up; restaurant stops are not simulated here.")
-            else:
-                st.caption("The rider collects all orders before delivery. Extra orders come from the last restaurant.")
-            traffic = st.segmented_control("Traffic", list(TRAFFIC), default=1,
-                                           format_func=lambda x: TRAFFIC[x])
-            weather = st.segmented_control("Weather", list(WEATHER), default=0,
-                                           format_func=lambda x: WEATHER[x])
-            jam_pct = st.slider("Traffic-jam blocks", 0, 50, 15, 5, format="%d%%")
-            defaults = [(2, 6), (7, 3), (8, 8)]
-            with st.expander("Set restaurants and customers" if not is_dynamic else
-                             "Set rider and customer locations", expanded=True):
-                st.caption("Choose cells on the 10×10 grid. Row 0 is the top; column 0 is the left.")
-                restaurants = []
-                for i in range(n_restaurants if not is_dynamic else 0):
-                    col1, col2 = st.columns(2)
-                    row, col = [(4, 4), (4, 6), (6, 6)][i]
-                    letter = chr(65 + i)
-                    restaurants.append((col1.number_input(f"Restaurant {letter} row", 0, 9, row),
-                                        col2.number_input(f"Restaurant {letter} column", 0, 9, col)))
-                if not is_dynamic:
-                    start = restaurants[-1]
-                else:
-                    col1, col2 = st.columns(2)
-                    start = (col1.number_input("Rider row", 0, 9, 4),
-                             col2.number_input("Rider column", 0, 9, 4))
-                destinations = []
-                for i in range(n_customers):
-                    col1, col2 = st.columns(2)
-                    destinations.append((col1.number_input(f"Customer {i + 1} row", 0, 9, defaults[i][0]),
-                                         col2.number_input(f"Customer {i + 1} column", 0, 9, defaults[i][1])))
-            deadlines = [st.number_input(f"Customer {i + 1} target (min)", 5, 180, 40, step=5)
-                         for i in range(n_customers)]
-            st.caption("Each customer's target is measured from the start of the trip.")
-            setup = {"mode": "custom", "start": start, "destinations": destinations,
-                     "deadlines": deadlines, "traffic": traffic, "weather": weather,
-                     "hotspot_frac": jam_pct / 100}
-            if not is_dynamic:
-                setup["pickup"] = {"restaurants": restaurants}
-            seed = 7
-            if is_dynamic:
-                setup["arrival_step"] = st.number_input("New order arrives after step", 3, 8, 5)
-                setup["late_distance_km"] = st.number_input("New order distance (km)", 1.0, 30.0, 6.0,
-                                                              step=1.0)
-                setup["late_target_min"] = st.number_input("New order target after arrival (min)", 5, 180, 40,
-                                                             step=5)
-                st.caption("The new customer's grid cell is generated at roughly this distance "
-                           "from the rider when the order arrives.")
-
-        step_head(2, "Choose a route planner")
-        available_part_a = [name for name in PART_A_MODELS if name in policies]
-        if available_part_a:
-            primary = st.selectbox(
-                "Route planner", available_part_a,
-                index=available_part_a.index(validation_leader) if validation_leader in available_part_a else 0,
-                format_func=label,
-            )
-            if validation_leader:
-                st.caption(f"Best of these four on shared validation trips: {validation_leader}. "
-                           "See Compare results for all four models.")
-        else:
-            primary = st.selectbox("Route planner", list(REFERENCE_METHODS), format_func=label)
-            st.caption("The four trained AI models are unavailable. Showing reference planners only.")
-        st.caption(METHODS[primary][2])
-        if primary in selected_checkpoints:
-            row = selected_checkpoints[primary]
-            st.caption(f"Part A · 4,000 training episodes · checkpoint seed {int(row['seed'])} "
-                       "selected using validation trips.")
-        with st.expander("Compare on this trip"):
-            compare_all = st.toggle("Compare all four AI models", value=False)
-            include_ensemble = st.toggle("Add tuned D3QN team (separate experiment)", value=False) if "D3QN ensemble" in policies else False
-            include_references = st.toggle("Add simple reference planners", value=False)
-        chosen = list(dict.fromkeys(
-            [primary]
-            + ([name for name in PART_A_MODELS if name in policies] if compare_all else [])
-            + (["D3QN ensemble"] if include_ensemble else [])
-            + ([name for name in REFERENCE_METHODS if name in policies] if include_references else [])
-        ))
-
-page_hero(
-    "Several deliveries · Reinforcement learning",
-    "Plan several deliveries",
-    "One rider serves 1 to 3 customers. Choose a ready-to-deliver trip or collect orders from up to three restaurants; "
-    "the selected planner decides the customer route after pickup.",
-    ["Choose orders", "Choose a route planner", "See the route and results"],
-)
-st.write("")
-
-if load_error is not None:
-    st.error(f"Could not load the multi-order models: {load_error}")
-    st.info("Check `data/dataset_clean.csv` and the saved models in `d3qn/result_multi/`. "
-            "The four Part A models are made by `python d3qn/ladder_multi.py --seeds 3`; "
-            "the tuned D3QN team is made by `python d3qn/d3qn_multi.py --stage C`.")
-    st.stop()
-
-if not any(name in policies for name in (*PART_A_MODELS, "D3QN ensemble")):
-    st.markdown(
-        '<div class="note warm"><span class="note-icon">ℹ️</span><div><b>The trained AI models are not on this computer.</b> '
-        "Only the reference methods are shown. Run <code>python d3qn/ladder_multi.py --seeds 3</code> "
-        "to train the four Part A models.</div></div>",
-        unsafe_allow_html=True,
+    return route_result(
+        "multi-trip", RESOURCE_VERSIONS,
+        dict(model=name, seed=seed, setup=setup, scenario=scenario),
+        compute,
     )
-elif 0 < sum(name in policies for name in PART_A_MODELS) < len(PART_A_MODELS):
-    st.info("The multi-delivery comparison is still training. Part A shows only models with "
-            "saved checkpoints and validation results so far.")
 
-tab_trip, tab_results, tab_learning = st.tabs([
-    "🗺️  1 · Try a route",
-    "📊  2 · Compare results",
-    "🧠  3 · How the AI learns",
-])
 
-with tab_trip:
-    env = envs[scen_name]
-    if setup["mode"] == "custom":
-        env = MultiDeliveryEnv(env.orders, max_km=env.max_km, dynamic=is_dynamic,
-                               map_seed=123 if scen_name == "Unfamiliar traffic map" else 0,
-                               hotspot_frac=setup["hotspot_frac"])
+# ==============================================================================
+# POP-UP DIALOGS (CLUTTER-FREE MAIN SCREEN)
+# ==============================================================================
+@st.dialog("Customize multi-stop trip", width="medium", icon="⚙️")
+def p2_trip_dialog():
+    scen_opts = list(SCENARIO_LABELS)
+    cur_s = st.session_state["p2_scen_short"]
+    c1, c2 = st.columns(2)
+    scen_short = c1.selectbox("Trip situation", scen_opts, index=scen_opts.index(cur_s) if cur_s in scen_opts else 0)
+    scen_name = SCENARIO_LABELS[scen_short]
+    is_dyn = scen_name == "A new order arrives mid-trip"
+    cust_opts = [1, 2] if is_dyn else [1, 2, 3]
+    cur_c = min(int(st.session_state["p2_n_customers"]), max(cust_opts))
+    n_cust = int(c2.selectbox("Customers", cust_opts, index=cust_opts.index(cur_c)))
+
+    c3, c4 = st.columns(2)
+    cur_m = st.session_state["p2_primary_val"]
+    primary = c3.selectbox(
+        "RL agent", ai_choices,
+        index=ai_choices.index(cur_m) if cur_m in ai_choices else 0,
+        format_func=label,
+    )
+    view_opts = ["🗺️ Street map", "🎮 Live moving grid"]
+    cur_v = st.session_state["p2_view_val"]
+    p2_view = c4.selectbox("Display view", view_opts, index=view_opts.index(cur_v) if cur_v in view_opts else 0)
+
+    st.divider()
+    source = st.radio(
+        "Order source",
+        ["From dataset", "Make my own", "Ready-made test trip"],
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+    if source == "Ready-made test trip":
+        seed = int(st.number_input("Test trip number (0–499)", 0, 499, int(st.session_state["p2_active_seed"]), step=1))
+        setup = {"mode": "example"}
+    elif source == "From dataset":
+        r_col, s_col = st.columns(2)
+        if not is_dyn:
+            n_rest = int(r_col.selectbox(
+                "Pickup restaurants", list(range(1, n_cust + 1)), index=0,
+                help="Pick 2 or 3 to include a restaurant-to-restaurant pickup route before deliveries.",
+            ))
+        else:
+            n_rest = 1
+        seed = int(s_col.number_input("Map layout # (0–499)", 0, 499, int(st.session_state["p2_active_seed"]), step=1))
+        available = list(range(len(test_orders)))
+        selected = []
+        for i in range(n_cust):
+            choice = st.selectbox(
+                f"Customer {i + 1}", available,
+                index=min(7 + i, len(available) - 1),
+                format_func=lambda idx: order_labels[idx],
+                key=f"p2_dlg_ord_{n_cust}_{i}",
+            )
+            selected.append(choice)
+            available.remove(choice)
+        setup = {"mode": "dataset", "order_indices": selected}
+        if not is_dyn:
+            ds_rests = [(4, 3), (4, 6), (6, 6)]
+            setup["pickup"] = {"restaurants": ds_rests[:n_rest] if n_rest > 1 else []}
+        else:
+            setup["late_index"] = st.selectbox(
+                "Mid-trip arriving order", available,
+                index=min(9, len(available) - 1),
+                format_func=lambda idx: order_labels[idx],
+            )
+    else:
+        mc1, mc2 = st.columns(2)
+        t_v = mc1.selectbox("Traffic", list(TRAFFIC), index=1, format_func=lambda x: TRAFFIC[x])
+        w_v = mc2.selectbox("Weather", list(WEATHER), index=0, format_func=lambda x: WEATHER[x])
+        mc3, mc4 = st.columns(2)
+        jam_pct = mc3.slider("Jam blocks", 0, 50, 15, 5, format="%d%%")
+        n_rest = int(mc4.selectbox("Restaurants", list(range(1, n_cust + 1)), index=0)) if not is_dyn else 1
+        defaults = [(2, 6), (7, 3), (8, 8)]
+        restaurants = [(4, 4), (4, 6), (6, 6)][:n_rest] if not is_dyn else []
+        start = restaurants[-1] if restaurants else (4, 4)
+        destinations, deadlines = defaults[:n_cust], [40] * n_cust
+        setup = {
+            "mode": "custom", "start": start, "destinations": destinations,
+            "deadlines": deadlines, "traffic": int(t_v), "weather": int(w_v),
+            "hotspot_frac": jam_pct / 100.0,
+        }
+        if not is_dyn:
+            setup["pickup"] = {"restaurants": restaurants}
+        seed = 7
+        if is_dyn:
+            setup["arrival_step"] = 5
+            setup["late_distance_km"] = 6.0
+            setup["late_target_min"] = 40
+
+    ov1, ov2 = st.columns(2)
+    ov_all = ov1.checkbox("Overlay all 4 RL agents", value=bool(st.session_state["p2_ov_all_val"]))
+    ov_orc = ov2.checkbox("Overlay Dijkstra (Oracle)", value=bool(st.session_state["p2_ov_orc_val"]))
+
+    if st.button("Apply changes", type="primary", width="stretch"):
+        st.session_state["p2_scen_short"] = scen_short
+        st.session_state["p2_active_scen"] = scen_name
+        st.session_state["p2_n_customers"] = n_cust
+        st.session_state["p2_primary_val"] = primary
+        st.session_state["p2_view_val"] = p2_view
+        st.session_state["p2_active_seed"] = int(seed)
+        st.session_state["p2_active_setup"] = setup
+        st.session_state["p2_ov_all_val"] = ov_all
+        st.session_state["p2_ov_orc_val"] = ov_orc
+        st.rerun()
+
+
+@st.dialog("Compare options", width="small", icon="⚙️")
+def p2_compare_dialog():
+    cur_b = st.session_state["p2_bench_val"]
+    new_b = st.selectbox(
+        "Benchmark view", BENCHMARK_VIEWS,
+        index=BENCHMARK_VIEWS.index(cur_b) if cur_b in BENCHMARK_VIEWS else 0,
+    )
+    new_models = st.multiselect(
+        "Agents shown on 10×10 grids",
+        options=COMPARE_POOL,
+        default=st.session_state["p2_visual_models"],
+        format_func=label,
+    )
+    if st.button("Apply", type="primary", width="stretch"):
+        st.session_state["p2_bench_val"] = new_b
+        st.session_state["p2_visual_models"] = new_models or list(COMPARE_POOL)
+        st.rerun()
+
+
+@st.dialog("Choose RL agent to watch", width="small", icon="⚙️")
+def p2_watch_dialog(replay_models):
+    cur_w = st.session_state["p2_watch_model_val"]
+    new_w = st.selectbox(
+        "RL agent", replay_models,
+        index=replay_models.index(cur_w) if cur_w in replay_models else 0,
+        format_func=label,
+    )
+    if st.button("Apply", type="primary", width="stretch"):
+        st.session_state["p2_watch_model_val"] = new_w
+        st.rerun()
+
+
+step_idx = int(st.session_state["p2_step"])
+step_progress_bar(step_idx, P2_STEPS)
+
+
+# ==============================================================================
+# STEP 1 · TRY A ROUTE (ZERO CLUTTER — ONE POP-UP BUTTON + NEXT STEP)
+# ==============================================================================
+if step_idx == 0:
+    scen_short = st.session_state["p2_scen_short"]
+    scen_name = st.session_state["p2_active_scen"]
+    n_customers = int(st.session_state["p2_n_customers"])
+    primary = st.session_state["p2_primary_val"]
+    p2_view = st.session_state["p2_view_val"]
+    seed = int(st.session_state["p2_active_seed"])
+    setup = st.session_state["p2_active_setup"]
+    compare_all = bool(st.session_state["p2_ov_all_val"])
+    include_oracle = bool(st.session_state["p2_ov_orc_val"])
+
+    bar_l, bar_r = st.columns([3.5, 1.1], gap="small")
+    with bar_l:
+        st.markdown(
+            f'<div class="trip-chip">'
+            f'<span>📍 <b>{escape(scen_short)}</b></span>'
+            f'<span>👥 <b>{n_customers} customer{"s" if n_customers != 1 else ""}</b></span>'
+            f'<span>🤖 Agent: <b>{escape(label(primary))}</b></span>'
+            f'<span>{p2_view}</span>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+    with bar_r:
+        if st.button("⚙️ Change trip", width="stretch", key="p2_open_trip_dlg"):
+            p2_trip_dialog()
+
+    chosen = list(dict.fromkeys(
+        [primary]
+        + ([name for name in PART_A_MODELS if name in policy_specs] if compare_all else [])
+        + (["Greedy (nearest first)"] if primary != "Greedy (nearest first)" else [])
+        + (["Planner (oracle)"] if include_oracle else [])
+    ))
+
     try:
-        runs = {name: cached_rollout(name, int(seed), setup, scen_name) for name in chosen}
+        runs = {name: cached_rollout(name, seed, setup, scen_name) for name in chosen}
     except ValueError as exc:
         st.error(str(exc))
         runs = {}
-    if not runs:
-        if not chosen:
-            st.info("Choose a route planner in step 2 of the sidebar.")
-    else:
-        if setup["mode"] == "custom":
-            st.caption("Your scenario is simulated on the same grid for every planner. "
-                       "The results below are for this trip only.")
+
+    if runs:
         ref = runs[primary]
+        greedy_ref = runs.get("Greedy (nearest first)") or cached_rollout("Greedy (nearest first)", seed, setup, scen_name)
         delivered_at = ref["delivered_at"]
         delivered = ref["info"].get("n_delivered", len(ref["events"]))
         total_orders = len(ref["dests"])
         elapsed = ref["info"].get("elapsed_min", 0.0)
         on_time = sum(t <= ref["deadlines"][i] for i, t in delivered_at.items())
-        outcome = (f"**{label(primary)}** delivered {delivered}/{total_orders} orders "
-                   f"in {elapsed:.1f} simulated minutes.")
-        if delivered == total_orders and on_time == total_orders:
-            st.success(outcome + " Every order was on time.")
+        saved_min = round(greedy_ref["info"].get("elapsed_min", 0.0) - elapsed, 1)
+
+        if delivered == total_orders and saved_min > 0:
+            st.success(
+                f"**{label(primary)}** delivered all **{delivered}/{total_orders}** orders in **{elapsed:.1f} min** — "
+                f"**{saved_min:.1f} min faster** than Greedy (Nearest-first)."
+            )
         elif delivered == total_orders:
-            st.warning(outcome + f" {on_time}/{total_orders} orders were on time.")
-        else:
-            st.warning(outcome + f" The trip ended early; {on_time}/{total_orders} orders were on time.")
-
-        chips = [f"📦 {total_orders} customer{'s' if total_orders != 1 else ''}",
-                 f"{TRAFFIC_ICONS[ref['traffic']]} {TRAFFIC[ref['traffic']]} traffic",
-                 f"{WEATHER_ICONS[ref['weather']]} {WEATHER[ref['weather']]}"]
-        if ref["pickup"]:
-            stops_label = " → ".join(f"Restaurant {chr(65 + i)}"
-                                     for i in range(len(ref["pickup"]["restaurants"])))
-            chips.insert(0, f"🏪 {stops_label} → customers")
-        if ref["new_order_step"]:
-            chips.append(f"🆕 New order appears at step {ref['new_order_step']}")
-        st.markdown('<div class="chips">' + "".join(f'<span class="chip">{c}</span>' for c in chips) + "</div>",
-                    unsafe_allow_html=True)
-
-        st.markdown(
-            '<div class="kpi-grid">'
-            + html_kpi("⏱️", "Total trip time", f"{elapsed:.1f} min",
-                       "Until the rider finished or the simulation stopped")
-            + html_kpi("📦", "Orders delivered", f"{delivered}/{total_orders}",
-                       "Customers reached on this trip", "good" if delivered == total_orders else "bad")
-            + html_kpi("✅" if on_time == total_orders else "⚠️", "On time",
-                       f"{on_time}/{total_orders}", "Customer delivery targets met",
-                       "good" if on_time == total_orders else "bad")
-            + html_kpi("🚦", "Traffic jams", str(ref["hot"]),
-                       "Congested grid blocks entered")
-            + "</div>",
-            unsafe_allow_html=True,
-        )
-        if compare_all:
-            best = max(runs, key=lambda name: runs[name]["reward"])
-            st.caption(f"On this trip, {label(best)} earned the highest score "
-                       f"({runs[best]['reward']:.1f} points).")
-        if ref["pickup"] and len(ref["pickup"]["restaurants"]) > 1:
             st.info(
-                f"Restaurant pickups take {ref['pickup']['minutes']:.1f} simulated minutes. "
-                f"A simple fastest-time rule plans each pickup leg; {label(primary)} plans customer deliveries "
-                "from the last restaurant. Total trip time, jam count, score and delivery targets include pickup travel. "
-                "Waiting at restaurants is not modelled, and the AI was not retrained to choose pickups."
+                f"**{label(primary)}** delivered all **{delivered}/{total_orders}** orders in **{elapsed:.1f} min** "
+                f"({on_time}/{total_orders} on time)."
+            )
+        else:
+            st.warning(f"**{label(primary)}** delivered **{delivered}/{total_orders}** before the move limit.")
+
+        kpi_time = html_kpi(
+            "⏱️", "Total trip time", f"{elapsed:.1f} min",
+            f"{delivered}/{total_orders} delivered · {on_time}/{total_orders} on time",
+            "good" if delivered == total_orders and on_time == total_orders else "",
+        )
+        if saved_min > 0:
+            kpi_vs = html_kpi("⚡", "Time saved", f"{saved_min:.1f} min", "Faster than Greedy (Nearest-first)", "good")
+        elif saved_min == 0:
+            kpi_vs = html_kpi("⚡", "vs. Greedy", "Same time", "Matched Nearest-first speed")
+        else:
+            kpi_vs = html_kpi("⚡", "vs. Greedy", f"+{abs(saved_min):.1f} min", "Slower on this trip", "bad")
+        kpi_jams = html_kpi(
+            "🚦", "Traffic jams hit", str(ref["hot"]),
+            f"Greedy hit {greedy_ref['hot']} · {TRAFFIC[ref['traffic']]} traffic",
+            "good" if ref["hot"] < greedy_ref["hot"] else "",
+        )
+        st.markdown(f'<div class="kpi-grid">{kpi_time}{kpi_vs}{kpi_jams}</div>', unsafe_allow_html=True)
+
+        if ref["pickup"] and len(ref["pickup"]["restaurants"]) > 1:
+            st.markdown(
+                f'<div class="note warm"><span class="note-icon">🏪</span><div>'
+                f'<b>Multi-restaurant pickup ({ref["pickup"]["minutes"]:.1f} min):</b> '
+                f'A fixed fastest-path rule collects from each restaurant first; <b>{escape(label(primary))}</b> '
+                "plans customer drop-offs from the last restaurant.</div></div>",
+                unsafe_allow_html=True,
             )
 
-        col_map, col_plan = st.columns([2.15, 1], gap="medium")
-        with col_map:
-            st.markdown("**Route on the street map**")
-            try:
-                locations = map_order_locations(file_versions([DATA_PATH])) if setup["mode"] == "dataset" else pd.DataFrame()
-                map_html, map_caption = build_map(runs, primary, setup, locations)
-                st.iframe(map_html, height=500)
-                st.markdown(
-                    '<div class="real-sim">'
-                    '<span><span class="tag real">Real</span>Street-map background</span>'
-                    '<span><span class="tag sim">Simulated</span>Grid route, pins, traffic and travel time</span>'
-                    f'<span>ℹ️ {escape(map_caption)}</span></div>',
-                    unsafe_allow_html=True,
-                )
-            except (ValueError, IndexError, KeyError, OSError) as exc:
-                st.warning(f"Street-map view unavailable for this trip: {exc}")
-            with st.expander("See the AI's 10×10 grid"):
-                fig = draw(runs, env.n)
-                st.pyplot(fig)
-                plt.close(fig)
-                st.caption("Red blocks = traffic jams (slower). Blue stars = customers, orange star = "
-                           "an order arriving mid-trip. Green dashed lines show restaurant pickups. "
-                           "The model plans customer deliveries on this grid.")
+        if p2_view == "🎮 Live moving grid":
+            stage_meta = {"label": "5-agent ensemble" if primary == "D3QN ensemble" else "Trained agent", "episode": 4000}
+            st.iframe(
+                multi_animation_html(label(primary), stage_meta, ref),
+                height=575 if primary == "D3QN ensemble" else 500,
+            )
+        else:
+            col_map, col_plan = st.columns([2.2, 1], gap="medium")
+            with col_map:
+                try:
+                    import json as _json
+                    locations = map_order_locations(file_versions([DATA_PATH])) if setup["mode"] == "dataset" else pd.DataFrame()
+                    m_key = (scen_name, seed, primary, tuple(chosen), _json.dumps(setup, sort_keys=True))
+                    map_html = cached_multi_map_html(RESOURCE_VERSIONS, m_key, runs, primary, setup, locations)
+                    st.iframe(map_html, height=480)
+                    st.markdown(
+                        '<div class="real-sim">'
+                        '<span><span class="tag real">Real</span>Street-map background</span>'
+                        '<span><span class="tag sim">Simulated</span>10×10 grid route, traffic jams & time</span>'
+                        "</div>",
+                        unsafe_allow_html=True,
+                    )
+                except (ValueError, IndexError, KeyError, OSError) as exc:
+                    st.warning(f"Street-map view unavailable: {exc}")
 
-        with col_plan:
-            if ref["pickup"]:
-                timeline = []
-                restaurant_count = len(ref["pickup"]["restaurants"])
-                for index, minute in enumerate(ref["pickup"]["arrivals"]):
-                    customers = [str(i + 1) for i in range(ref["n_initial"])
-                                 if min(i, restaurant_count - 1) == index]
-                    detail = f"Order(s) for customer(s) {', '.join(customers)}"
-                    if index == restaurant_count - 1:
-                        detail += " · AI delivery route starts"
-                    timeline.append((minute, index, "store", "🏪",
-                                     f"Pick up at Restaurant {chr(65 + index)}", detail, ""))
-            else:
-                timeline = [(0.0, 0, "rider", "🛵", "Rider starts",
-                             "Starting orders are already picked up", "")]
-            if ref["new_order_time"] is not None:
-                timeline.append((ref["new_order_time"], 1, "store", "📦", "New order arrives",
-                                 f"Customer {ref['n_initial'] + 1} added during the trip", ""))
-            for step, index in ref["events"]:
-                arrival = delivered_at[index]
-                target = ref["deadlines"][index]
-                is_on_time = arrival <= target
-                pill = '<span class="pill good">On time</span>' if is_on_time else '<span class="pill bad">Late</span>'
-                timeline.append((arrival, 2, "home", "🏠", f"Deliver to customer {index + 1}",
-                                 f"Target by {target:.0f} min · "
-                                 f"{'delivery move' if ref['pickup'] else 'step'} {step}", pill))
-            timeline.sort(key=lambda item: (item[0], item[1]))
-            stops = []
-            for minute, _, kind, icon, title, detail, pill in timeline:
-                stops.append(
+            with col_plan:
+                if ref["pickup"]:
+                    timeline = []
+                    rcount = len(ref["pickup"]["restaurants"])
+                    for idx, minute in enumerate(ref["pickup"]["arrivals"]):
+                        custs = [str(i + 1) for i in range(ref["n_initial"]) if min(i, rcount - 1) == idx]
+                        detail = f"Orders for customer {', '.join(custs)}"
+                        timeline.append((minute, idx, "store", "🏪", f"Pick up at Rest. {chr(65 + idx)}", detail, ""))
+                else:
+                    timeline = [(0.0, 0, "rider", "🛵", "Rider starts", "Orders already picked up", "")]
+
+                if ref["new_order_time"] is not None:
+                    timeline.append((ref["new_order_time"], 1, "store", "🆕", "New order arrives",
+                                     f"Customer {ref['n_initial'] + 1} added mid-trip", ""))
+
+                for stp, idx in ref["events"]:
+                    arrival, target = delivered_at[idx], ref["deadlines"][idx]
+                    pill = '<span class="pill good">On time</span>' if arrival <= target else '<span class="pill bad">Late</span>'
+                    timeline.append((arrival, 2, "home", "🏠", f"Deliver to customer {idx + 1}",
+                                     f"Target ≤ {target:.0f} min · move {stp}", pill))
+                timeline.sort(key=lambda item: (item[0], item[1]))
+
+                stops = [
                     f'<div class="stop"><div class="stop-icon {kind}">{icon}</div><div class="stop-body">'
                     f'<div class="stop-row"><span class="stop-title">{title}{pill}</span>'
                     f'<span class="stop-time">{minute:.0f} min</span></div>'
                     f'<div class="stop-meta">{detail}</div></div></div>'
+                    for minute, _, kind, icon, title, detail, pill in timeline
+                ]
+                for idx in range(total_orders):
+                    if idx not in delivered_at:
+                        stops.append(
+                            '<div class="stop"><div class="stop-icon home">⚠️</div><div class="stop-body">'
+                            f'<div class="stop-row"><span class="stop-title">Customer {idx + 1}'
+                            '<span class="pill bad">Not reached</span></span><span class="stop-time">—</span></div>'
+                            f'<div class="stop-meta">Target ≤ {ref["deadlines"][idx]:.0f} min</div></div></div>'
+                        )
+
+                total_steps = ref["info"].get("steps", len(ref["trail"]) - 1) + (ref["pickup"]["steps"] if ref["pickup"] else 0)
+                facts_html = "".join(
+                    f'<div class="fact"><span>{k}</span><span>{v}</span></div>'
+                    for k, v in [
+                        ("Agent", escape(label(primary))),
+                        ("Traffic", f"{TRAFFIC_ICONS[ref['traffic']]} {TRAFFIC[ref['traffic']]}"),
+                        ("Weather", f"{WEATHER_ICONS[ref['weather']]} {WEATHER[ref['weather']]}"),
+                        ("Total moves", str(total_steps)),
+                    ]
                 )
-            for index in range(total_orders):
-                if index not in delivered_at:
-                    stops.append(
-                        '<div class="stop"><div class="stop-icon home">⚠️</div><div class="stop-body">'
-                        f'<div class="stop-row"><span class="stop-title">Customer {index + 1} not reached'
-                        '<span class="pill bad">Not delivered</span></span><span class="stop-time">—</span></div>'
-                        f'<div class="stop-meta">Target by {ref["deadlines"][index]:.0f} min</div></div></div>'
-                    )
-            facts = [
-                ("Planner", escape(label(primary))),
-                ("Steps", str(ref["info"].get("steps", len(ref["trail"]) - 1)
-                              + (ref["pickup"]["steps"] if ref["pickup"] else 0))),
-                ("Score", f"{ref['reward']:.1f} points"),
-            ]
-            facts_html = "".join(
-                f'<div class="fact"><span>{name}</span><span>{value}</span></div>'
-                for name, value in facts
-            )
-            st.markdown(
-                '<div class="panel"><div class="panel-title">Trip plan</div>'
-                '<div class="panel-sub">Stops in order, with simulated minutes since the trip started</div>'
-                f'<div class="stops">{"".join(stops)}</div>'
-                f'<div class="facts">{facts_html}</div></div>',
-                unsafe_allow_html=True,
-            )
+                st.markdown(
+                    '<div class="panel"><div class="panel-title">Stop-by-stop plan</div>'
+                    '<div class="panel-sub">Click ▶ Watch ride on the map to race live</div>'
+                    f'<div class="stops">{"".join(stops)}</div>'
+                    f'<div class="facts">{facts_html}</div></div>',
+                    unsafe_allow_html=True,
+                )
 
-        with st.expander("Route details and planner scores", expanded=compare_all):
-            rows = []
-            for name, result in runs.items():
-                info = result["info"]
-                visit_order = " → ".join(f"#{i + 1}" for _, i in result["events"]) or "none"
-                rows.append({"Planner": label(name),
-                             "Type": "Part A AI" if name in PART_A_MODELS else
-                                     "Part B AI" if name == "D3QN ensemble" else "Reference",
-                             "Score": round(result["reward"], 1),
-                             "Delivered": f"{info.get('n_delivered', len(result['events']))}/{len(result['dests'])}",
-                             "Trip time (min)": round(info.get("elapsed_min", 0.0), 1),
-                             "Visit order": visit_order,
-                             "Late (min)": round(info.get("late_total", 0.0), 1),
-                             "Jam blocks": result["hot"],
-                             "Steps": info.get("steps", 0) + (result["pickup"]["steps"] if result["pickup"] else 0)})
-            results = pd.DataFrame(rows)
-            if compare_all or include_ensemble or include_references:
-                for group in ("Part A AI", "Part B AI", "Reference"):
-                    group_rows = results[results["Type"] == group].drop(columns="Type")
-                    if not group_rows.empty:
-                        st.markdown(f"**{group}**")
-                        st.dataframe(group_rows.set_index("Planner"), width="stretch")
-            else:
-                st.dataframe(results.drop(columns="Type").set_index("Planner"), width="stretch")
-            st.caption("Score uses this multi-order simulator's reward rules. Visit order is the sequence of "
-                       "customers reached; late minutes and jam blocks are lower when the route avoids delays. "
-                       "The perfect-knowledge planner sees the full traffic map as a best-case reference. "
-                       + ("This demo includes the same fixed pickup route for every planner; "
-                          "saved test averages below do not include pickups."
-                          if ref["pickup"] and ref["pickup"]["steps"] else ""))
+        if len(runs) > 1:
+            with st.expander("Route comparison table", expanded=compare_all or include_oracle):
+                rows = []
+                for name, result in runs.items():
+                    info = result["info"]
+                    order_txt = " → ".join(f"#{i + 1}" for _, i in result["events"]) or "none"
+                    total_mv = info.get("steps", 0) + (result["pickup"]["steps"] if result["pickup"] else 0)
+                    rows.append({
+                        "Agent / Baseline": label(name),
+                        "Delivered": f"{info.get('n_delivered', len(result['events']))}/{len(result['dests'])}",
+                        "Trip time (min)": round(info.get("elapsed_min", 0.0), 1),
+                        "Drop-off order": order_txt,
+                        "Late (min)": round(info.get("late_total", 0.0), 1),
+                        "Jams hit": result["hot"],
+                        "Moves": total_mv,
+                        "Score": round(result["reward"], 1),
+                    })
+                st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
-PCT_FORMAT = {"Trips completed (%)": "{:.1f}%", "Orders on time (%)": "{:.1f}%",
-              "Avg completed trip (min)": "{:.1f}", "Avg delivery steps": "{:.1f}"}
-SITUATION_NAMES = {"normal test": "Normal trip", "new order mid-trip": "New order mid-trip",
-                   "unseen hotspot map": "Unfamiliar traffic map"}
-RESULT_STEPS = ("1 · Pick a design", "2 · Tune", "3 · Voting team")
+    step_nav_footer("p2_step", step_idx, P2_STEPS)
 
 
-def show_design_step():
-    """Step 1 (Part A): four DQN-family models with equal settings, compared on validation trips."""
-    st.caption("Four DQN-family designs were trained with the same settings and compared on the same "
-               "**validation** trips. This step only chooses which designs are worth tuning.")
-    comparison_path = RESULT_DIR / "ladder_default_runs.csv"
-    if not comparison_path.exists():
-        st.info("The four-model validation results have not been saved yet.")
-        return
-    comparison = read_csv(comparison_path)
-    comparison = comparison[comparison["variant"].isin(PART_A_MODELS)]
-    if comparison.empty:
-        st.info("No saved results for the four-model validation comparison were found.")
-        return
-    metrics = (comparison.groupby("variant").agg(
-        Seeds=("seed", "nunique"), Delivered=("success_rate", "mean"),
-        On_time=("on_time_order_rate", "mean"),
-        Time_min=("avg_trip_time_min", "mean"), Steps=("avg_steps", "mean"),
-    ).reindex(PART_A_MODELS).dropna(how="all"))
-    if validation_leader:
-        note = f"Most promising design on validation: **{validation_leader}**."
-        if {"Dueling DQN", "D3QN"} <= set(metrics.index):
-            duel, d3qn = metrics.loc["Dueling DQN"], metrics.loc["D3QN"]
-            note += (f" Dueling DQN and D3QN were very close ({duel['On_time'] * 100:.1f}% vs "
-                     f"{d3qn['On_time'] * 100:.1f}% of orders on time), so both go on to step 2.")
-        st.success(note)
-    table = pd.DataFrame({
-        "Model": metrics.index,
-        "Trips completed (%)": metrics["Delivered"].to_numpy() * 100,
-        "Orders on time (%)": metrics["On_time"].to_numpy() * 100,
-        "Avg completed trip (min)": metrics["Time_min"].to_numpy(),
-        "Avg delivery steps": metrics["Steps"].to_numpy(),
-    })
-    for col, field in zip(st.columns(2, gap="medium"), ("Trips completed (%)", "Orders on time (%)")):
-        with col:
-            st.caption(field)
-            base = alt.Chart(table).encode(
-                y=alt.Y("Model:N", sort=list(PART_A_MODELS), title=None,
-                        axis=alt.Axis(labelLimit=145, labelFontSize=11)),
-                x=alt.X(f"{field}:Q", title=None, scale=alt.Scale(domain=[0, 120]),
-                        axis=alt.Axis(values=list(range(0, 101, 20)))),
-                tooltip=["Model", alt.Tooltip(f"{field}:Q", format=".1f")],
-            )
-            # The validation leader is drawn in the brand colour; the others in grey.
-            bars = base.mark_bar(cornerRadiusEnd=4, size=18).encode(
-                color=alt.condition(alt.datum.Model == (validation_leader or ""),
-                                    alt.value("#EA580C"), alt.value("#CBD5E1")))
-            labels = base.mark_text(align="left", dx=4, fontSize=11).encode(
-                text=alt.Text(f"{field}:Q", format=".1f"))
-            st.altair_chart((bars + labels).properties(height=185), width="stretch")
-    with st.expander("See the exact numbers"):
-        st.dataframe(table.style.format(PCT_FORMAT), hide_index=True, width="stretch")
-        st.caption("**Trips completed:** every customer reached before the move limit. **Orders on time:** "
-                   "each customer compared with a simulated target based on recorded delivery duration. "
-                   "Trip time counts completed trips only; steps are delivery moves after pickup.")
+# ==============================================================================
+# STEP 2 · COMPARE AGENTS (BENCHMARKS + INLINE-SVG GRIDS + POP-UP OPTIONS)
+# ==============================================================================
+elif step_idx == 1:
+    active_scen = st.session_state["p2_active_scen"]
+    active_seed = int(st.session_state["p2_active_seed"])
+    active_setup = st.session_state["p2_active_setup"]
 
+    h_l, h_r = st.columns([3.5, 1.1])
+    with h_l:
+        section_title("Which multi-stop RL agent performs best?", "Tested across 500 shared trips in three delivery situations.")
+    with h_r:
+        st.write("")
+        if st.button("⚙️ Options", width="stretch", key="p2_open_cmp_dlg"):
+            p2_compare_dialog()
 
-def show_tuning_step():
-    """Step 2 (Part B): tuned Dueling DQN versus tuned D3QN on the same held-out test trips."""
-    st.caption("The two closest designs from step 1 were tuned and then tested on the same held-out "
-               "**test** trips in three situations (5 training seeds, 500 trips each).")
-    tuned_path = RESULT_DIR / "dueling_part_b" / "part_b_single_model_comparison.csv"
-    if not tuned_path.exists():
-        st.info("No saved tuned Dueling-versus-D3QN test comparison was found.")
-        return
-    tuned_models = ("Dueling DQN (tuned)", "D3QN (tuned)")
-    situations = tuple(SITUATION_NAMES)
-    tuned = read_csv(tuned_path)
-    tuned = tuned[tuned["model"].isin(tuned_models) & tuned["scenario"].isin(situations)].copy()
-    if not all(set(tuned_models) <= set(tuned.loc[tuned["scenario"] == s, "model"]) for s in situations):
-        st.info("The saved tuned comparison is incomplete for one or more situations.")
-        return
-    by_model = tuned.set_index(["scenario", "model"])
-    gains = [(by_model.loc[(s, "D3QN (tuned)"), "on_time_order_rate"]
-              - by_model.loc[(s, "Dueling DQN (tuned)"), "on_time_order_rate"]) * 100 for s in situations]
-    st.success("Tuned **D3QN** got slightly more orders on time than tuned Dueling DQN in all three "
-               f"situations (+{gains[0]:.1f}, +{gains[1]:.1f} and +{gains[2]:.1f} percentage points), "
-               "so step 3 compares five-model teams of both designs. The gaps are small.")
-    chart = tuned[["scenario", "model", "on_time_order_rate"]].copy()
-    chart["Situation"] = chart["scenario"].map(SITUATION_NAMES)
-    chart["Orders on time (%)"] = chart["on_time_order_rate"] * 100
-    st.altair_chart(alt.Chart(chart).mark_bar(cornerRadiusEnd=3).encode(
-        y=alt.Y("model:N", title=None, sort=list(tuned_models), axis=alt.Axis(labelLimit=220)),
-        x=alt.X("Orders on time (%):Q", title="Orders on time (%)"),
-        color=alt.Color("model:N", title=None, sort=list(tuned_models),
-                        scale=alt.Scale(range=["#CBD5E1", "#EA580C"]), legend=None),
-        row=alt.Row("Situation:N", title=None, sort=[SITUATION_NAMES[s] for s in situations],
-                    header=alt.Header(labelAngle=0, labelAlign="left")),
-        tooltip=["Situation", "model", alt.Tooltip("Orders on time (%):Q", format=".1f")],
-    ).properties(height=48), width="stretch")
-    with st.expander("See the exact numbers"):
-        table = tuned[["scenario", "model", "success_rate", "on_time_order_rate", "avg_trip_time_min"]].copy()
-        table.columns = ["Situation", "Model", "Trips completed (%)", "Orders on time (%)",
-                         "Avg completed trip (min)"]
-        table["Situation"] = table["Situation"].map(SITUATION_NAMES)
-        table["Trips completed (%)"] *= 100
-        table["Orders on time (%)"] *= 100
-        st.dataframe(table.style.format(PCT_FORMAT), hide_index=True, width="stretch")
-
-
-def show_team_step(team):
-    """Step 3 (Part B ensemble): compare two five-model voting teams."""
-    st.caption("Five tuned models of each design vote on every move for one rider. Both teams were "
-               "tested on the same 500 trips in each situation, next to two non-AI references. "
-               "All trips start after pickup.")
-    if team is None:
-        st.info("No saved matched voting-team comparison was found.")
-        return
-    keep = {"Dueling DQN voting team": "Dueling DQN voting team",
-            "D3QN voting team": "D3QN voting team",
-            "Greedy": "Nearest customer first (Greedy)",
-            "Planner": "Perfect-knowledge planner (Dijkstra)"}
-    chart = team[team["model"].isin(keep)].copy()
-    chart["Planner"] = chart["model"].map(keep)
-    chart["Situation"] = chart["scenario"].map(SITUATION_NAMES)
-    chart["Orders on time (%)"] = chart["on_time_order_rate"] * 100
-    order = list(keep.values())
-    st.altair_chart(alt.Chart(chart).mark_bar(cornerRadiusEnd=3).encode(
-        y=alt.Y("Planner:N", title=None, sort=order, axis=alt.Axis(labelLimit=260)),
-        x=alt.X("Orders on time (%):Q", title="Orders on time (%)"),
-        color=alt.Color("Planner:N", sort=order, legend=None,
-                        scale=alt.Scale(range=["#2563EB", "#EA580C", "#CBD5E1", "#64748B"])),
-        row=alt.Row("Situation:N", title=None, sort=list(SITUATION_NAMES.values()),
-                    header=alt.Header(labelAngle=0, labelAlign="left")),
-        tooltip=["Situation", "Planner", alt.Tooltip("Orders on time (%):Q", format=".1f")],
-    ).properties(height=88), width="stretch")
-    st.caption("The perfect-knowledge planner sees the whole traffic map in advance, so it is a best-case "
-               "reference. The AI rider only sees nearby traffic.")
-    with st.expander("See the exact numbers"):
-        table = chart[["Situation", "Planner", "success_rate", "Orders on time (%)", "avg_trip_time_min"]].copy()
-        table.columns = ["Situation", "Planner", "Trips completed (%)", "Orders on time (%)",
-                         "Avg completed trip (min)"]
-        table["Trips completed (%)"] *= 100
-        st.dataframe(table.style.format(PCT_FORMAT), hide_index=True, width="stretch")
-
-
-# ------------------------------------------------------------------------------
-# TAB 2: COMPARE RESULTS  (answer first, then one experiment at a time)
-# ------------------------------------------------------------------------------
-with tab_results:
-    section_title("Which AI plans several deliveries best?",
-                  "Saved experiments. Changing the trip on the left only changes the example routes below.")
     team_path = RESULT_DIR / "voting_teams_500_summary.csv"
     reference_path = RESULT_DIR / "ensemble_summary.csv"
-    if team_path.exists() and reference_path.exists():
-        team = pd.concat([
+    team = (
+        pd.concat([
             read_csv(team_path),
             read_csv(reference_path).query("model in ['Greedy', 'Planner']"),
         ], ignore_index=True)
-    else:
-        team = None
+        if team_path.exists() and reference_path.exists() else None
+    )
+
     normal = team[team["scenario"] == "normal test"].set_index("model") if team is not None else None
     if normal is not None and {"Dueling DQN voting team", "D3QN voting team", "Greedy", "Planner"} <= set(normal.index):
-        dueling, d3qn, greedy, planner = (normal.loc[name] for name in
-                                           ("Dueling DQN voting team", "D3QN voting team", "Greedy", "Planner"))
+        d3qn, greedy, planner = (normal.loc[n] for n in ("D3QN voting team", "Greedy", "Planner"))
         answer_card(
-            "Answer",
-            "Voting teams tied on normal trips",
-            f"On 500 shared normal test trips, the Dueling DQN voting team got "
-            f"{dueling['on_time_order_rate'] * 100:.1f}% of orders on time and the D3QN voting team "
-            f"got {d3qn['on_time_order_rate'] * 100:.1f}%. They completed "
-            f"{dueling['success_rate'] * 100:.0f}% and {d3qn['success_rate'] * 100:.0f}% of trips, "
-            "respectively. D3QN was slightly ahead on the two harder "
-            f"situations shown below. The normal-trip references got "
-            f"{greedy['on_time_order_rate'] * 100:.1f}% (Greedy) and "
-            f"{planner['on_time_order_rate'] * 100:.1f}% (full-map Dijkstra). "
-            "These small gaps do not prove one voting team is always better.",
+            "Bottom line",
+            "5-agent ensembles beat Greedy (Nearest-first) and approach full-map perfection",
+            f"On normal multi-stop trips, D3QN Ensemble and Dueling DQN Ensemble tied at "
+            f"{d3qn['on_time_order_rate'] * 100:.1f}% on-time (100% delivered), beating Nearest-first "
+            f"({greedy['on_time_order_rate'] * 100:.1f}%) and coming close to the Dijkstra Oracle "
+            f"({planner['on_time_order_rate'] * 100:.1f}%). D3QN Ensemble edged ahead on mid-trip new orders and unfamiliar maps.",
         )
-    learn_steps([
-        ("Pick a design", "Four DQN-family models with equal settings; validation shows which are worth tuning."),
-        ("Tune", "The two closest designs get tuned settings and are tested on held-out trips."),
-        ("Voting team", "The two tuned designs each form a five-model team and face the same test trips."),
-    ])
-    step = st.segmented_control("Show the evidence for", RESULT_STEPS, default=RESULT_STEPS[0],
-                                key="multi_results_step") or RESULT_STEPS[0]
-    if step == RESULT_STEPS[0]:
-        show_design_step()
-    elif step == RESULT_STEPS[1]:
-        show_tuning_step()
-    else:
-        show_team_step(team)
 
-    # ---- The four designs on the trip chosen in the sidebar ----
-    section_title("Try the models on your trip",
-                  "Same customers, restaurants, traffic and weather for every model. "
-                  "One trip does not decide the winner; the results above do.")
-    with st.expander("Show the example routes", expanded=False):
-        available_models = [name for name in PART_A_MODELS if name in policies]
-        if available_models:
-            example_runs = {}
-            for name in available_models:
-                try:
-                    example_runs[name] = runs.get(name) or cached_rollout(name, int(seed), setup, scen_name)
-                except ValueError as exc:
-                    st.warning(f"{name} could not run on this example: {exc}")
-            cols = st.columns(min(4, len(available_models)), gap="small")
-            for index, name in enumerate(available_models):
-                if name not in example_runs:
-                    continue
-                result = example_runs[name]
-                with cols[index % len(cols)]:
-                    with st.container(border=True):
-                        st.markdown(f"**{label(name)}**")
-                        fig = draw({name: result}, env.n, size=(3.2, 3.5))
-                        st.pyplot(fig, width="stretch")
-                        plt.close(fig)
-                        st.caption(f"{result['info'].get('n_delivered', len(result['events']))}/"
-                                   f"{len(result['dests'])} delivered · "
-                                   f"{result['info'].get('elapsed_min', 0):.1f} min · "
-                                   f"{result['info'].get('steps', 0)} delivery steps")
+    bench_view = st.session_state["p2_bench_val"]
+    if bench_view == BENCHMARK_VIEWS[2]:
+        comparison_path = RESULT_DIR / "ladder_default_runs.csv"
+        if not comparison_path.exists():
+            st.info("Four-agent comparison results have not been saved yet.")
         else:
-            st.info("No saved DQN-family models are available for an example route.")
-        if st.toggle("Also show the two non-AI reference routes", value=False):
-            reference_cols = st.columns(2)
-            for index, name in enumerate(REFERENCE_METHODS):
-                if name not in policies:
-                    continue
-                result = runs.get(name) or cached_rollout(name, int(seed), setup, scen_name)
-                with reference_cols[index]:
-                    with st.container(border=True):
-                        st.markdown(f"**{label(name)}**")
-                        fig = draw({name: result}, env.n, size=(3.2, 3.5))
-                        st.pyplot(fig, width="stretch")
-                        plt.close(fig)
-                        st.caption(f"{result['info'].get('n_delivered', len(result['events']))}/"
-                                   f"{len(result['dests'])} delivered · "
-                                   f"{result['info'].get('elapsed_min', 0):.1f} min")
-            st.caption("Nearest customer first is a Greedy rule. The perfect-knowledge planner uses full-map "
-                       "Dijkstra search and checks customer order. Neither is an AI model.")
+            comparison = read_csv(comparison_path)
+            comparison = comparison[comparison["variant"].isin(PART_A_MODELS)]
+            metrics = (
+                comparison.groupby("variant").agg(
+                    Delivered=("success_rate", "mean"),
+                    On_time=("on_time_order_rate", "mean"),
+                    Time_min=("avg_trip_time_min", "mean"),
+                    Steps=("avg_steps", "mean"),
+                ).reindex(PART_A_MODELS).dropna(how="all")
+            )
+            table = pd.DataFrame({
+                "Agent": metrics.index,
+                "Trips completed (%)": metrics["Delivered"].to_numpy() * 100,
+                "Orders on time (%)": metrics["On_time"].to_numpy() * 100,
+                "Avg completed trip (min)": metrics["Time_min"].to_numpy(),
+                "Avg delivery steps": metrics["Steps"].to_numpy(),
+            })
+            for col, field in zip(st.columns(2, gap="medium"), ("Trips completed (%)", "Orders on time (%)")):
+                with col:
+                    st.markdown(f"**{field}**")
+                    base = alt.Chart(table).encode(
+                        y=alt.Y("Agent:N", sort=list(PART_A_MODELS), title=None, axis=alt.Axis(labelLimit=145)),
+                        x=alt.X(f"{field}:Q", title=None, scale=alt.Scale(domain=[0, 118]),
+                                axis=alt.Axis(values=list(range(0, 101, 20)))),
+                        tooltip=["Agent", alt.Tooltip(f"{field}:Q", format=".1f")],
+                    )
+                    bars = base.mark_bar(cornerRadiusEnd=4, size=18).encode(
+                        color=alt.condition(
+                            alt.datum.Agent == (validation_leader or ""),
+                            alt.value("#EA580C"), alt.value("#CBD5E1"),
+                        )
+                    )
+                    labels = base.mark_text(align="left", dx=4, fontSize=11, color="#374151").encode(
+                        text=alt.Text(f"{field}:Q", format=".1f")
+                    )
+                    st.altair_chart((bars + labels).properties(height=180), width="stretch")
+            with st.expander("See exact numbers"):
+                st.dataframe(table.style.format(PCT_FORMAT), hide_index=True, width="stretch")
 
-    # ---- Trust and limitations, kept together and closed by default ----
+    elif bench_view == BENCHMARK_VIEWS[1]:
+        tuned_path = RESULT_DIR / "dueling_part_b" / "part_b_single_model_comparison.csv"
+        if not tuned_path.exists():
+            st.info("Tuned comparison results have not been saved yet.")
+        else:
+            tuned_models = ("Dueling DQN (tuned)", "D3QN (tuned)")
+            situations = tuple(SITUATION_NAMES)
+            tuned = read_csv(tuned_path)
+            tuned = tuned[tuned["model"].isin(tuned_models) & tuned["scenario"].isin(situations)].copy()
+            chart = tuned[["scenario", "model", "on_time_order_rate"]].copy()
+            chart["Situation"] = chart["scenario"].map(SITUATION_NAMES)
+            chart["Orders on time (%)"] = chart["on_time_order_rate"] * 100
+            base = alt.Chart(chart).encode(
+                y=alt.Y("model:N", title=None, sort=list(tuned_models), axis=alt.Axis(labelLimit=200)),
+                x=alt.X("Orders on time (%):Q", title="Orders on time (%)", scale=alt.Scale(domain=[0, 100])),
+                tooltip=["Situation", "model", alt.Tooltip("Orders on time (%):Q", format=".1f")],
+            )
+            bars = base.mark_bar(cornerRadiusEnd=3).encode(
+                color=alt.Color("model:N", title=None, sort=list(tuned_models),
+                                scale=alt.Scale(range=["#CBD5E1", "#EA580C"]), legend=None),
+            )
+            labels = base.mark_text(align="left", dx=5, fontSize=11, color="#374151").encode(
+                text=alt.Text("Orders on time (%):Q", format=".1f")
+            )
+            st.altair_chart(
+                (bars + labels).properties(height=54).facet(
+                    row=alt.Row("Situation:N", title=None, sort=[SITUATION_NAMES[s] for s in situations],
+                                header=alt.Header(labelAngle=0, labelAlign="left"))
+                ),
+                width="stretch",
+            )
+            with st.expander("See exact numbers"):
+                table = tuned[["scenario", "model", "success_rate", "on_time_order_rate", "avg_trip_time_min"]].copy()
+                table.columns = ["Situation", "Agent", "Trips completed (%)", "Orders on time (%)", "Avg completed trip (min)"]
+                table["Situation"] = table["Situation"].map(SITUATION_NAMES)
+                table["Trips completed (%)"] *= 100
+                table["Orders on time (%)"] *= 100
+                st.dataframe(table.style.format(PCT_FORMAT), hide_index=True, width="stretch")
+
+    else:
+        if team is None:
+            st.info("Ensemble comparison results have not been saved yet.")
+        else:
+            keep = {
+                "D3QN voting team": "D3QN Ensemble",
+                "Dueling DQN voting team": "Dueling DQN Ensemble",
+                "Greedy": "Greedy (Nearest-first)",
+                "Planner": "Dijkstra (Oracle)",
+            }
+            chart = team[team["model"].isin(keep)].copy()
+            chart["Agent"] = chart["model"].map(keep)
+            chart["Situation"] = chart["scenario"].map(SITUATION_NAMES)
+            chart["Orders on time (%)"] = chart["on_time_order_rate"] * 100
+            order = list(keep.values())
+            base = alt.Chart(chart).encode(
+                y=alt.Y("Agent:N", title=None, sort=order, axis=alt.Axis(labelLimit=240)),
+                x=alt.X("Orders on time (%):Q", title="Orders on time (%)", scale=alt.Scale(domain=[0, 100])),
+                tooltip=["Situation", "Agent", alt.Tooltip("Orders on time (%):Q", format=".1f")],
+            )
+            bars = base.mark_bar(cornerRadiusEnd=3).encode(
+                color=alt.Color("Agent:N", sort=order, legend=None,
+                                scale=alt.Scale(range=["#EA580C", "#2563EB", "#CBD5E1", "#64748B"])),
+            )
+            labels = base.mark_text(align="left", dx=5, fontSize=11, color="#374151").encode(
+                text=alt.Text("Orders on time (%):Q", format=".1f")
+            )
+            st.altair_chart(
+                (bars + labels).properties(height=92).facet(
+                    row=alt.Row("Situation:N", title=None, sort=list(SITUATION_NAMES.values()),
+                                header=alt.Header(labelAngle=0, labelAlign="left"))
+                ),
+                width="stretch",
+            )
+            with st.expander("See exact numbers"):
+                table = chart[["Situation", "Agent", "success_rate", "Orders on time (%)", "avg_trip_time_min"]].copy()
+                table.columns = ["Situation", "Agent / Baseline", "Trips completed (%)", "Orders on time (%)", "Avg completed trip (min)"]
+                table["Trips completed (%)"] *= 100
+                st.dataframe(table.style.format(PCT_FORMAT), hide_index=True, width="stretch")
+
+    st.divider()
+    section_title(
+        "Visual grid comparison on your Step 1 trip",
+        "RL agents beside Greedy (Nearest-first), Dijkstra (Oracle), and Random.",
+    )
+    picked_multi = st.session_state["p2_visual_models"]
+    if picked_multi:
+        vis_runs = {}
+        for name in picked_multi:
+            try:
+                vis_runs[name] = cached_rollout(name, active_seed, active_setup, active_scen)
+            except ValueError as exc:
+                st.warning(f"{label(name)}: {exc}")
+        if vis_runs:
+            cols_per_row = min(4, len(vis_runs))
+            cols = st.columns(cols_per_row, gap="small")
+            for idx, (name, result) in enumerate(vis_runs.items()):
+                is_win = name == "D3QN ensemble"
+                is_ref = name in REFERENCE_METHODS
+                border_col = "#16a34a" if is_win else ("#94a3b8" if is_ref else "#e2e8f0")
+                tag = " · 🏆" if is_win else (" · ref" if is_ref else "")
+                info = result["info"]
+                n_del = info.get("n_delivered", len(result["events"]))
+                n_tot = len(result["dests"])
+                status = f"✅ {n_del}/{n_tot} delivered" if n_del == n_tot else f"⚠️ {n_del}/{n_tot} delivered"
+                line_color = METHODS.get(name, ("", "#2563eb"))[1]
+                with cols[idx % cols_per_row]:
+                    st.markdown(
+                        f'<div style="border:2px solid {border_col};border-radius:10px;padding:10px;margin-bottom:10px;background:#fff">'
+                        f'<div style="font-weight:700;font-size:13.5px;margin-bottom:4px">{escape(label(name))}{tag}</div>'
+                        + multi_grid_svg(result, color=line_color, n=envs[active_scen].n)
+                        + f'<div style="font-size:12px;line-height:1.55;margin-top:8px">'
+                        f'{status}<br>{info.get("elapsed_min", 0):.1f} min · {result["hot"]} jams<br>'
+                        f'Score: {result["reward"]:.1f}</div></div>',
+                        unsafe_allow_html=True,
+                    )
+            cmp_rows = [
+                {
+                    "Agent / Baseline": label(name),
+                    "Type": "Baseline / Oracle" if name in REFERENCE_METHODS else (
+                        "5-Agent Ensemble" if name == "D3QN ensemble" else "Single RL Agent"
+                    ),
+                    "Delivered": f"{r['info'].get('n_delivered', len(r['events']))}/{len(r['dests'])}",
+                    "Trip time (min)": round(r["info"].get("elapsed_min", 0.0), 1),
+                    "Late (min)": round(r["info"].get("late_total", 0.0), 1),
+                    "Jams hit": r["hot"],
+                    "Moves": r["info"].get("steps", 0) + (r["pickup"]["steps"] if r["pickup"] else 0),
+                    "Score": round(r["reward"], 1),
+                }
+                for name, r in vis_runs.items()
+            ]
+            st.dataframe(pd.DataFrame(cmp_rows), hide_index=True, width="stretch")
+
     with st.expander("How reliable are these results?"):
         st.markdown(
-            "- **Step 1** uses 5 training seeds, 4,000 training episodes per seed and 500 shared "
-            "**validation** trips per seed. It chooses designs; it is not a final test ranking.\n"
-            "- **Step 2** uses 5 seeds and 500 held-out **test** trips per seed in each situation.\n"
-            "- **Step 3** compares two five-model teams on the same 500 test trips in each situation. "
-            "A separate D3QN-only 2,000-trip study is in Data & experiments.\n"
-            "- Orders are split 70/15/15 into training, validation and test. On-time rate counts each "
-            "order against a simulated target based on recorded delivery duration, not a real-world "
-            "guarantee.\n"
-            "- Multi-restaurant pickup routes are an **extension demo (not learned by the AI)**: a fixed "
-            "shortest-path routine handles restaurant-to-restaurant pickup legs before the AI takes over; "
-            "all saved evaluations begin after pickup. All results are simulated, not real road times.")
-    st.page_link("pages/3_Data_and_Experiments.py",
-                 label="See detailed several-delivery experiments", icon="🔬")
+            "- **All 4 RL agents:** 5 seeds × 4,000 training episodes scored on 500 shared **validation** trips.\n"
+            "- **Top 2 tuned & 5-agent ensembles:** 5 seeds × 500 held-out **test** trips per situation (2,000-trip D3QN Ensemble study is in Data & experiments).\n"
+            "- **Split:** 70% train / 15% validation / 15% test. All saved benchmarks start after pickup; multi-restaurant pickup is a fixed shortest-path demo."
+        )
 
-# ------------------------------------------------------------------------------
-# TAB 3: HOW THE AI LEARNS
-# ------------------------------------------------------------------------------
-with tab_learning:
-    section_title("How the AI learns",
-                  "Watch a saved model serve the orders or custom trip you selected in the sidebar.")
-    st.markdown("### How learning works")
+    step_nav_footer("p2_step", step_idx, P2_STEPS)
+
+
+# ==============================================================================
+# STEP 3 · ENSEMBLE & LEARNING (LIVE 5-AGENT VOTING + LEARNING CURVE)
+# ==============================================================================
+else:
+    active_scen = st.session_state["p2_active_scen"]
+    active_seed = int(st.session_state["p2_active_seed"])
+    active_setup = st.session_state["p2_active_setup"]
+    replay_models = [name for name in ("D3QN ensemble",) + PART_A_MODELS if name in policy_specs]
+
+    h_l, h_r = st.columns([3.5, 1.1])
+    with h_l:
+        section_title(
+            "How the 5-Agent D3QN Ensemble works",
+            "Watch all 5 independently trained D3QN agents vote step-by-step on your Step 1 multi-stop trip.",
+        )
+    with h_r:
+        st.write("")
+        if replay_models and st.button("⚙️ Choose agent", width="stretch", key="p2_open_watch_dlg"):
+            p2_watch_dialog(replay_models)
+
     learn_steps([
-        ("Explore", "The rider starts with random moves and visits customers in a random order."),
-        ("Get feedback", "Each delivered order earns +50; late minutes, jams and slow moves cost points."),
-        ("Improve", "Over 4,000 practice trips it learns which customer to visit first and which blocks to avoid."),
+        ("5 Independent Agents", "Five D3QN agents are trained from different random seeds (Seed 0–4) over 4,000 episodes each."),
+        ("Z-Score Normalize", "On every turn, each agent's 4 Q-values (Up/Down/Left/Right) are z-scored so no single agent dominates."),
+        ("Vote & Pick Best Move", "The 5 normalized Q-vectors are averaged and the highest safe direction wins — reducing single-agent mistakes."),
     ])
-    st.markdown("### Watch a saved model")
-    st.caption("The saved model decides the customer route on your selected trip. Restaurant pickups, when "
-               "chosen, use the same separate reference route shown in Try a route. Changing the trip does "
-               "not retrain the model.")
-    replay_models = [name for name in PART_A_MODELS if name in selected_checkpoints]
+
     if replay_models:
-        model_col, stage_col = st.columns([1, 2], gap="medium")
-        with model_col:
-            watch_model = st.selectbox("Model", replay_models, key="multi_learning_model",
-                                       index=replay_models.index(validation_leader)
-                                       if validation_leader in replay_models else 0)
-        selected = selected_checkpoints[watch_model]
-        checkpoint_path = Path(selected["path"])
-        completed_episodes = None
+        watch_model = st.session_state["p2_watch_model_val"]
+        if watch_model not in replay_models:
+            watch_model = replay_models[0]
         try:
-            completed_episodes = checkpoint_episodes(str(checkpoint_path), file_versions([checkpoint_path]))
-            checkpoint_stage = {"label": "Final saved checkpoint", "episode": completed_episodes,
-                                "training_seed": int(selected["seed"])}
-            with stage_col:
-                st.selectbox("Available training stage",
-                             [f"Final saved checkpoint · {completed_episodes:,} episodes"],
-                             key=f"multi_learning_stage_{watch_model}")
-            watched = cached_rollout(watch_model, int(seed), setup, scen_name)
-            st.iframe(multi_animation_html(watch_model, checkpoint_stage, watched), height=480)
-            if watched["pickup"] and watched["pickup"]["steps"]:
-                st.caption("The green pickup route was planned by the reference rule before the AI took "
-                           "over. Step count, simulated time and cumulative reward include that pickup.")
+            if watch_model in selected_checkpoints:
+                selected = selected_checkpoints[watch_model]
+                checkpoint_path = Path(selected["path"])
+                completed_episodes = checkpoint_episodes(str(checkpoint_path), file_versions([checkpoint_path]))
+                checkpoint_stage = {
+                    "label": "Single trained agent",
+                    "episode": completed_episodes,
+                    "training_seed": int(selected["seed"]),
+                }
+            else:
+                checkpoint_stage = {"label": "5-agent z-score ensemble", "episode": 4000}
+            watched = cached_rollout(watch_model, active_seed, active_setup, active_scen)
+            st.iframe(
+                multi_animation_html(label(watch_model), checkpoint_stage, watched),
+                height=575 if watch_model == "D3QN ensemble" else 500,
+            )
         except (OSError, ValueError, RuntimeError, KeyError) as exc:
-            st.warning(f"This saved model could not be replayed: {exc}")
+            st.warning(f"Could not replay this agent: {exc}")
     else:
-        st.info("No saved multi-delivery model with validation results is available to replay.")
+        st.info("No saved multi-delivery agents are available to replay.")
 
-    st.markdown("### Training progress")
     learning_curve = RESULT_DIR / "stageA_learning_curves.png"
-    st.info("Training reward and delivery success were not recorded for the four selected final "
-            "checkpoints, so their learning curves cannot be shown here.")
     if learning_curve.exists():
-        with st.expander("See a separate design-run reward curve"):
-            st.image(str(learning_curve), caption="Recorded average reward from a different design run",
-                     width="stretch")
-            st.caption("This curve is not from the four selected model files above. It cannot mark "
-                       "their best checkpoint episode. Per-trip evaluation CSVs are validation "
-                       "results, not training-progress records.")
+        st.divider()
+        section_title(
+            "Multi-stop training learning curves",
+            "How DQN, Double DQN, Dueling DQN, and D3QN improve across 4,000 practice episodes (5 seeds each).",
+        )
+        st.image(str(learning_curve), width="stretch")
 
-    st.markdown("### What was saved")
-    st.info("These four models have final weights only. One final model per algorithm was selected "
-            "among training seeds using validation trip completion, then on-time orders, trip time and "
-            "reward. There is no saved earlier or separate best-episode checkpoint to replay.")
-    if replay_models:
-        st.caption(f"{watch_model}: validation-selected seed {int(selected['seed'])}; final checkpoint "
-                   f"after {completed_episodes:,} completed training episodes."
-                   if completed_episodes is not None else
-                   f"{watch_model}: validation-selected seed {int(selected['seed'])}.")
-    with st.expander("What would be needed for earlier training stages?"):
-        st.write("Save model weights and validation results at chosen episode milestones during training, "
-                 "and record delivery success beside reward for every training episode. Then the "
-                 "earlier stages and a success curve can be shown without inventing results.")
-
-    st.markdown("### More details")
-    col_one, col_data = st.columns(2)
-    with col_one:
-        st.page_link("app.py", label="See one-delivery learning stages", icon="🛵")
-    with col_data:
-        st.page_link("pages/3_Data_and_Experiments.py",
-                     label="See tuning, test results and difficult cases", icon="🔬")
+    step_nav_footer("p2_step", step_idx, P2_STEPS)

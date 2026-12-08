@@ -1,111 +1,108 @@
 """
-Food Delivery Route Dispatch & Analysis
+Food Delivery Route AI — Page 1 (One delivery)
 
-Streamlit dashboard for evaluating reinforcement learning route optimization models
-(Tabular Q-Learning, Deep Q-Network, Dueling Double DQN, and Ensemble) on
-real-world Zomato delivery orders with multi-order VRP batching and 45-minute SLA tracking.
-
-Run from project root:
-    streamlit run app.py
+Minimalist, low-button layout: clean underline tabs, 2 dropdowns on Try a Route,
+all-model visual comparison with popover filter, and Live Race + AI Brain playback.
 """
-from itertools import permutations
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
-import re
 import urllib.request
+
 import altair as alt
 import folium
 import numpy as np
 import pandas as pd
 import streamlit as st
-from ui_cache import app_versions, read_csv, route_result
-from env import DeliveryEnv, TRAFFIC_MAP, WEATHER_MAP, haversine_km, load_orders
-from shared import split_orders, split_orders_single_3way
-from ui_shared import (answer_card, apply_theme, html_kpi, learn_steps, page_hero,
-                       sidebar_header, step_head)
-from evaluate import (
-    greedy_policy,
-    make_cross_algorithm_ensemble,
-    planner_policy,
-    random_policy,
-)
 
-try:
-    import torch
-    from dqn.dqn_v1 import QNetwork as QNetV1, dqn_policy as dqn_policy_v1
-    from dqn.dqn_v2 import QNetwork as QNetV2, dqn_policy as dqn_policy_v2
-    from dqn.dqn_v3 import OBS_DIM_V3, dqn_policy_v3
-    TORCH_AVAILABLE = True
-except ImportError:
-    torch = None
-    QNetV1 = dqn_policy_v1 = QNetV2 = dqn_policy_v2 = OBS_DIM_V3 = dqn_policy_v3 = None
-    TORCH_AVAILABLE = False
+from compare.learning_view import (
+    catalog as demo_catalog,
+    fastest_time_policy,
+    grid_svg,
+    learning_history,
+    load_policy,
+    random_baseline_policy,
+    replay,
+    shortest_distance_policy,
+    validation_progress,
+)
+from compare.route_animation import animation_html, race_animation_html
+from env import DeliveryEnv, TRAFFIC_MAP, WEATHER_MAP, haversine_km
+from evaluate import greedy_policy, planner_policy
+from shared import split_orders, split_orders_single_3way
+from ui_cache import app_versions, fetch_osrm_road_cached, read_csv, route_result
+from ui_shared import (
+    answer_card,
+    apply_theme,
+    html_kpi,
+    leaflet_rider_js,
+    learn_steps,
+    page_hero,
+    section_title,
+    sidebar_header,
+    step_nav_footer,
+    step_progress_bar,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_PATH = BASE_DIR / "data" / "dataset_clean.csv"
 QL_RESULT_DIR = BASE_DIR / "q_learning" / "result"
 DQN_RESULT_DIR = BASE_DIR / "dqn" / "result"
 D3QN_RESULT_DIR = BASE_DIR / "d3qn" / "result"
+SINGLE_TUNE_DIR = BASE_DIR / "d3qn" / "result_single"
 
-RESOURCE_VERSIONS = app_versions(BASE_DIR, (
-    "q_learning/result", "dqn/result", "d3qn/result", "compare/checkpoints"))
+RESOURCE_VERSIONS = app_versions(
+    BASE_DIR,
+    ("q_learning/result", "dqn/result", "d3qn/result", "compare/checkpoints"),
+)
 
-SLA_LIMIT_MIN = 45.0  # Maximum allowed minutes from order pickup to customer drop-off
+CUSTOM_TARGET_MIN = 45.0
+PART_A_ORDER = ("Q-Learning", "DQN", "Double DQN", "Dueling DQN", "D3QN")
+SINGLE_TUNE_MODELS = ("Dueling DQN", "D3QN")
+SINGLE_TUNE_MAPS = {
+    "seen_map_0": "Familiar traffic map",
+    "unseen_map_202": "Unfamiliar traffic map",
+}
+SCENARIO_PRESETS = {
+    "🔥 Rush Hour Storm (Order #17 · 12 moves)": 17,
+    "🌫️ Cross-Town Jam (Order #340 · 16 moves)": 340,
+    "☀️ Long City Trip (Order #330 · 17 moves)": 330,
+    "🎛️ Browse 500 orders / Custom…": None,
+}
 
 CITY_PREFIX_MAP = {
-    "MUM": "Mumbai",
-    "BANG": "Bangalore",
-    "PUNE": "Pune",
-    "HYD": "Hyderabad",
-    "KOL": "Kolkata",
-    "CHEN": "Chennai",
-    "JAI": "Jaipur",
-    "COIMB": "Coimbatore",
-    "IND": "Indore",
-    "KOC": "Kochi",
-    "LUDH": "Ludhiana",
-    "DEH": "Dehradun",
-    "MYS": "Mysore",
-    "AGR": "Agra",
-    "ALH": "Allahabad",
-    "AURG": "Aurangabad",
-    "BHP": "Bhopal",
-    "GOA": "Goa",
-    "KNPR": "Kanpur",
-    "KNP": "Kanpur",
-    "RANCHI": "Ranchi",
-    "SUR": "Surat",
-    "VAD": "Vadodara",
+    "MUM": "Mumbai", "BANG": "Bangalore", "PUNE": "Pune", "HYD": "Hyderabad",
+    "KOL": "Kolkata", "CHEN": "Chennai", "JAI": "Jaipur", "COIMB": "Coimbatore",
+    "IND": "Indore", "KOC": "Kochi", "LUDH": "Ludhiana", "DEH": "Dehradun",
+    "MYS": "Mysore", "AGR": "Agra", "ALH": "Allahabad", "AURG": "Aurangabad",
+    "BHP": "Bhopal", "GOA": "Goa", "KNPR": "Kanpur", "KNP": "Kanpur",
+    "RANCHI": "Ranchi", "SUR": "Surat", "VAD": "Vadodara",
 }
 
 TRAFFIC_LABELS = {0: "Low", 1: "Medium", 2: "High", 3: "Jam"}
 WEATHER_LABELS = {0: "Clear", 1: "Windy", 2: "Fog", 3: "Stormy"}
-ACTION_LABELS = {0: "Up", 1: "Down", 2: "Left", 3: "Right"}
+WEATHER_ICONS = {0: "☀️", 1: "🌬️", 2: "🌫️", 3: "⛈️"}
+TRAFFIC_ICONS = {0: "🟢", 1: "🟡", 2: "🟠", 3: "🔴"}
+
+TRIP_PRESETS = {
+    "Short": {"start": (4, 3), "dest": (6, 6)},
+    "Medium": {"start": (2, 1), "dest": (7, 6)},
+    "Cross-town": {"start": (0, 0), "dest": (9, 9)},
+}
 
 ROUTE_STYLES = {
     "Direct Route (Baseline)": {"color": "#A21CAF", "weight": 5.5, "dash": "10, 7"},
-    "Random Baseline": {"color": "#94A3B8", "weight": 2, "dash": "4, 6"},
-    "Shortest-Time Planner (Dijkstra)": {"color": "#475569", "weight": 3, "dash": "4, 4"},
-    "Double DQN": {"color": "#0E7490", "weight": 4, "dash": "7, 3"},
-    "Tuned DQN": {"color": "#0E7490", "weight": 4, "dash": "7, 3"},
-    "Dueling DQN": {"color": "#7C3AED", "weight": 4, "dash": None},
-    "Dueling Double DQN (D3QN)": {"color": "#2563EB", "weight": 4, "dash": None},
-    "Deep Q-Network (DQN)": {"color": "#0891B2", "weight": 4, "dash": None},
-    "Tabular Q-Learning": {"color": "#4F46E5", "weight": 4, "dash": None},
-    "Ensemble (QL + DQN + D3QN)": {"color": "#0F766E", "weight": 4, "dash": None},
+    "Fastest-Time Planner": {"color": "#475569", "weight": 3.5, "dash": "4, 4"},
 }
 
 MODEL_INFO = {
-    "Double DQN": ("Double DQN", "A tuned DQN variant that uses separate networks to select and evaluate actions (no dueling streams)."),
-    "Tuned DQN": ("Tuned DQN", "The standard DQN with the settings chosen by the Part B random search on validation trips."),
-    "Dueling DQN": ("Dueling DQN", "Learns separate state-value and action-advantage estimates. Uses the saved Part A checkpoint."),
-    "Dueling Double DQN (D3QN)": ("Dueling Double DQN (D3QN)", "Adds a dueling network to Double DQN for route decisions around traffic hotspots."),
-    "Deep Q-Network (DQN)": ("Deep Q-Network", "Learns which way to move using the destination and nearby traffic."),
-    "Tabular Q-Learning": ("Q-Learning", "A fast lookup table learned from thousands of trips."),
-    "Ensemble (QL + DQN + D3QN)": ("Ensemble (Q-Learning + DQN + D3QN)", "Combines the votes of Q-Learning, DQN and D3QN."),
-    "Direct Route (Baseline)": ("Direct route", "Heads straight for the customer and ignores traffic."),
-    "Shortest-Time Planner (Dijkstra)": ("Fastest-time planner (full map)", "Classic map search that sees all traffic in advance."),
-    "Random Baseline": ("Random moves", "Moves randomly. Used as a sanity check."),
+    "Dueling DQN": ("Dueling DQN", "Separates how busy an area is from which turn is best, dodging jams cleanly."),
+    "D3QN": ("D3QN", "Adds a double-check rule to Dueling DQN for steadier route choices."),
+    "Double DQN": ("Double DQN", "Double-checks its own turn estimates to avoid over-optimistic shortcuts."),
+    "DQN": ("DQN", "Standard neural network that learns turns from nearby traffic."),
+    "Q-Learning": ("Q-Learning", "Simple memory table — fast, but struggles on unfamiliar traffic maps."),
+    "Direct Route (Baseline)": ("Greedy (Straight)", "Walks straight row-first then column-first, ignoring traffic jams."),
+    "Fastest-Time Planner": ("Dijkstra (Oracle)", "Best-case reference that sees the entire traffic map ahead of time."),
 }
 
 
@@ -113,68 +110,21 @@ def model_label(name: str) -> str:
     return MODEL_INFO.get(name, (name, ""))[0]
 
 
-def model_desc(name: str) -> str:
-    return MODEL_INFO.get(name, ("", ""))[1]
-
-
-st.set_page_config(
-    page_title="Food Delivery Route Planner",
-    page_icon="🛵",
-    layout="wide",
-)
-
+st.set_page_config(page_title="Delivery Route RL · One delivery", page_icon="🛵", layout="wide")
 apply_theme()
 
 
-def bar_chart(df: pd.DataFrame, value_col: str, color: str, fmt: str, ascending: bool):
-    order = df.sort_values(value_col, ascending=ascending)["Model"].tolist()
-    base = alt.Chart(df).encode(
-        y=alt.Y("Model:N", sort=order, title=None, axis=alt.Axis(labelLimit=220, labelFontSize=12, ticks=False, domain=False)),
-        x=alt.X(f"{value_col}:Q", title=None,
-                scale=alt.Scale(domain=[0, float(df[value_col].max()) * 1.12 or 1], nice=False), axis=alt.Axis(grid=True, labelFontSize=11, domain=False, ticks=False)),
-        tooltip=["Model", alt.Tooltip(f"{value_col}:Q", format=fmt)],
-    )
-    bars = base.mark_bar(color=color, cornerRadiusEnd=4, size=18)
-    labels = base.mark_text(align="left", dx=4, fontSize=11, color="#374151").encode(
-        text=alt.Text(f"{value_col}:Q", format=fmt)
-    )
-    return (bars + labels).properties(height=max(160, 34 * len(df))).configure_view(stroke=None)
-
-
-def section(title: str, sub: str = "") -> None:
-    st.markdown(
-        f'<div class="section-title">{title}</div>' + (f'<div class="section-sub">{sub}</div>' if sub else ""),
-        unsafe_allow_html=True,
-    )
-
-
-def style_sla_status(val: str) -> str:
-    """Pandas Styler callback to color-code SLA Status cells."""
-    if str(val).startswith("Compliant"):
+def style_status(val: str) -> str:
+    if val == "On time":
         return "color: #15803D; background-color: #DCFCE7; font-weight: 600;"
-    if str(val).startswith("Breached") or str(val).startswith("Timeout"):
+    if val in ("Late", "Not reached"):
         return "color: #B91C1C; background-color: #FEE2E2; font-weight: 600;"
     return "color: #334155;"
 
 
-def extract_city_name(delivery_person_id: str) -> str:
-    m = re.match(r"^([A-Z]+?)RES", str(delivery_person_id).strip())
-    if m:
-        prefix = m.group(1)
-        return CITY_PREFIX_MAP.get(prefix, prefix.title())
-    return "Urban"
-
-
-def parse_order_minutes(time_str: str) -> int:
-    parts = str(time_str).strip().split(":")
-    if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
-        return int(parts[0]) * 60 + int(parts[1])
-    return 19 * 60 + 30
-
-
 def load_orders_with_metadata(csv_path: Path) -> pd.DataFrame:
-    df = read_csv(csv_path)
-    for c in df.select_dtypes(include=["object", "str"]).columns:
+    df = read_csv(csv_path).copy()
+    for c in df.select_dtypes(include=["object", "string"]).columns:
         df[c] = df[c].astype(str).str.strip()
 
     df["traffic"] = df["Road_traffic_density"].map(TRAFFIC_MAP)
@@ -183,10 +133,8 @@ def load_orders_with_metadata(csv_path: Path) -> pd.DataFrame:
     tt_col = next(c for c in df.columns if c.lower().replace(" ", "").startswith("time_taken"))
     df["time_taken"] = pd.to_numeric(df[tt_col].astype(str).str.extract(r"(\d+)")[0])
     coords = [
-        "Restaurant_latitude",
-        "Restaurant_longitude",
-        "Delivery_location_latitude",
-        "Delivery_location_longitude",
+        "Restaurant_latitude", "Restaurant_longitude",
+        "Delivery_location_latitude", "Delivery_location_longitude",
     ]
     for c in coords:
         df[c] = pd.to_numeric(df[c], errors="coerce")
@@ -195,8 +143,8 @@ def load_orders_with_metadata(csv_path: Path) -> pd.DataFrame:
     df = df.dropna(subset=["traffic", "weather", "multi", "time_taken", "distance_km"])
     df = df[(df[coords].abs() > 1).all(axis=1)]
     df = df[df["distance_km"] < 50]
-    df["city_name"] = df["Delivery_person_ID"].apply(extract_city_name)
-    df["order_min"] = df["Time_Orderd"].apply(parse_order_minutes)
+    prefixes = df["Delivery_person_ID"].astype(str).str.extract(r"^([A-Z]+?)RES")[0]
+    df["city_name"] = prefixes.map(CITY_PREFIX_MAP).fillna(prefixes.str.title()).fillna("Urban")
     return df.reset_index(drop=True)
 
 
@@ -205,17 +153,18 @@ def load_system_resources(versions):
     if not DATA_PATH.exists():
         raise FileNotFoundError(f"Cleaned dataset missing at {DATA_PATH}. Run `python clean_data.py` first.")
 
-    orders = load_orders(DATA_PATH)
-    train_orders, _, test_orders, _ = split_orders_single_3way(orders)
-
     full_df = load_orders_with_metadata(DATA_PATH)
+    orders = full_df[["distance_km", "traffic", "weather", "multi", "time_taken"]].copy()
+    orders["traffic"] = orders["traffic"].astype(int)
+    orders["weather"] = orders["weather"].astype(int)
+    orders["multi"] = orders["multi"].astype(int)
+    train_orders, _, test_orders, _ = split_orders_single_3way(orders)
     _, test_meta = split_orders(full_df)
 
     catalog_rows = []
     for seed in range(500):
         rng = np.random.default_rng(seed)
-        row_idx = int(rng.integers(len(test_meta)))
-        row = test_meta.iloc[row_idx]
+        row = test_meta.iloc[int(rng.integers(len(test_meta)))]
         catalog_rows.append({
             "seed": seed,
             "order_id": str(row.get("ID", f"ORD-{seed:03d}")),
@@ -225,122 +174,72 @@ def load_system_resources(versions):
             "traffic_label": TRAFFIC_LABELS.get(int(row["traffic"]), "Medium"),
             "weather_code": int(row["weather"]),
             "weather_label": WEATHER_LABELS.get(int(row["weather"]), "Clear"),
-            "multi_count": max(1, int(row["multi"]) if int(row["multi"]) > 0 else 1),
-            "raw_multi": int(row["multi"]),
             "order_type": str(row.get("Type_of_order", "Meal")).strip(),
             "vehicle_type": str(row.get("Type_of_vehicle", "motorcycle")).strip().title(),
             "rider_rating": float(row.get("Delivery_person_Ratings", 4.6)),
             "distance_km": round(float(row["distance_km"]), 2),
-            "sla_min": float(row["time_taken"]),
+            "target_min": float(row["time_taken"]),
             "rest_lat": float(row["Restaurant_latitude"]),
             "rest_lon": float(row["Restaurant_longitude"]),
             "cust_lat": float(row["Delivery_location_latitude"]),
             "cust_lon": float(row["Delivery_location_longitude"]),
-            "time_ordered": str(row.get("Time_Orderd", "19:30")),
-            "order_min": int(row.get("order_min", 1170)),
         })
     catalog_df = pd.DataFrame(catalog_rows)
 
-    policies = {}
-
-    ql_agent = None
-    ql_ckpt = QL_RESULT_DIR / "ql_model_best.pkl"
-    if ql_ckpt.exists():
-        try:
-            from q_learning.q_learning_pipeline import TabularQLearningAgent, make_ql_policy
-            ql_agent = TabularQLearningAgent.load(ql_ckpt)
-        except Exception:
-            pass
-
-    m1, m2, m3, tuned_ddqn = None, None, None, None
-    tuned_is_double = False
-    d3qn_net = None
-    if TORCH_AVAILABLE and torch is not None:
-        p1 = DQN_RESULT_DIR / "dqn_model_v1.pt"
-        if p1.exists() and QNetV1 is not None:
-            m1 = QNetV1()
-            m1.load_state_dict(torch.load(p1, map_location="cpu", weights_only=True))
-            m1.eval()
-
-        p2 = DQN_RESULT_DIR / "dqn_model_v2.pt"
-        if p2.exists() and QNetV2 is not None:
-            m2 = QNetV2()
-            m2.load_state_dict(torch.load(p2, map_location="cpu", weights_only=True))
-            m2.eval()
-
-        p3 = DQN_RESULT_DIR / "dqn_model_v3.pt"
-        if p3.exists() and QNetV2 is not None:
-            m3 = QNetV2(obs_dim=OBS_DIM_V3)
-            m3.load_state_dict(torch.load(p3, map_location="cpu", weights_only=True))
-            m3.eval()
-
-        tuned_path = DQN_RESULT_DIR / "dqn_model_tuned.pt"
-        if tuned_path.exists() and QNetV2 is not None:
-            try:
-                tuned_ckpt = torch.load(tuned_path, map_location="cpu", weights_only=True)
-                # Part B may pick either update rule; the network and state are the same.
-                tuned_is_double = tuned_ckpt.get("config", {}).get("double_dqn") is True
-                tuned_ddqn = QNetV2(obs_dim=OBS_DIM_V3, hidden=tuned_ckpt.get("hidden", 128))
-                tuned_ddqn.load_state_dict(tuned_ckpt["state_dict"])
-                tuned_ddqn.eval()
-            except (OSError, RuntimeError, KeyError, TypeError, ValueError):
-                tuned_ddqn = None
-
-        d3qn_ckpt = D3QN_RESULT_DIR / "d3qn_model_best.pt"
-        if d3qn_ckpt.exists():
-            try:
-                from d3qn.d3qn_pipeline import load_best_d3qn, make_d3qn_policy
-                d3qn_net = load_best_d3qn(d3qn_ckpt)
-            except Exception:
-                pass
-
-    # Standard DQN and its tuned Double DQN extension use the same state/policy
-    # at inference; the latter differs in how it was trained.
-    if m3 is not None:
-        policies["Deep Q-Network (DQN)"] = dqn_policy_v3(m3)
-    elif m2 is not None:
-        policies["Deep Q-Network (DQN)"] = dqn_policy_v2(m2)
-    elif m1 is not None:
-        policies["Deep Q-Network (DQN)"] = dqn_policy_v1(m1)
-    if tuned_ddqn is not None:
-        policies["Double DQN" if tuned_is_double else "Tuned DQN"] = dqn_policy_v3(tuned_ddqn)
-    if d3qn_net is not None:
-        try:
-            policies["Dueling Double DQN (D3QN)"] = make_d3qn_policy(d3qn_net)
-        except Exception:
-            policies["Dueling Double DQN (D3QN)"] = dqn_policy_v3(d3qn_net)
-    if TORCH_AVAILABLE:
-        from compare.learning_view import catalog as comparison_catalog, load_policy
-
-        comparison = comparison_catalog()
-        dueling_stages = (comparison or {}).get("models", {}).get("Dueling DQN", {}).get("stages", [])
-        best_stage = next((stage for stage in dueling_stages if stage.get("kind") == "best"), None)
+    # Record available checkpoint specs only — actual weights load lazily on first use.
+    policy_specs = {}
+    comparison = demo_catalog() or {}
+    models_meta = comparison.get("models", {})
+    for name in ("Dueling DQN", "D3QN", "Double DQN", "DQN", "Q-Learning"):
+        stages = models_meta.get(name, {}).get("stages", [])
+        best_stage = next((s for s in stages if s.get("kind") == "best"), stages[0] if stages else None)
         if best_stage and (BASE_DIR / "compare" / "checkpoints" / best_stage["file"]).is_file():
-            policies["Dueling DQN"] = load_policy("Dueling DQN", best_stage)
-    if ql_agent is not None:
-        policies["Tabular Q-Learning"] = make_ql_policy(ql_agent)
-    if ql_agent is not None and m2 is not None and m3 is not None and d3qn_net is not None:
-        policies["Ensemble (QL + DQN + D3QN)"] = make_cross_algorithm_ensemble(
-            ql_agent, m2, m3, d3qn_net
-        )
-
-    policies["Direct Route (Baseline)"] = greedy_policy
-    policies["Shortest-Time Planner (Dijkstra)"] = planner_policy
-    policies["Random Baseline"] = random_policy
-
-    return train_orders, test_orders, test_meta, catalog_df, policies
+            policy_specs[name] = ("demo", best_stage["file"])
+    if "D3QN" not in policy_specs and (D3QN_RESULT_DIR / "d3qn_model_best.pt").is_file():
+        policy_specs["D3QN"] = ("legacy_d3qn", str(D3QN_RESULT_DIR / "d3qn_model_best.pt"))
+    if "DQN" not in policy_specs and (DQN_RESULT_DIR / "dqn_model_v3.pt").is_file():
+        policy_specs["DQN"] = ("legacy_dqn", str(DQN_RESULT_DIR / "dqn_model_v3.pt"))
+    if "Q-Learning" not in policy_specs and (QL_RESULT_DIR / "ql_model_best.pkl").is_file():
+        policy_specs["Q-Learning"] = ("legacy_ql", str(QL_RESULT_DIR / "ql_model_best.pkl"))
+    policy_specs["Direct Route (Baseline)"] = ("builtin", "greedy")
+    policy_specs["Fastest-Time Planner"] = ("builtin", "planner")
+    return train_orders, test_orders, catalog_df, policy_specs
 
 
-def simulate_single_episode(policy_fn, test_orders, seed: int, custom_cfg=None, train_max_km=None):
+@st.cache_resource(show_spinner=False, max_entries=16)
+def _load_single_policy(name: str, kind: str, target: str, versions):
+    if kind == "builtin":
+        return greedy_policy if target == "greedy" else planner_policy
+    if kind == "demo":
+        return load_policy(name, {"file": target})
+    if kind == "legacy_d3qn":
+        from d3qn.d3qn_pipeline import load_best_d3qn, make_d3qn_policy
+        return make_d3qn_policy(load_best_d3qn(Path(target)))
+    if kind == "legacy_dqn":
+        import torch
+        from dqn.dqn_v2 import QNetwork as QNetV2
+        from dqn.dqn_v3 import OBS_DIM_V3, dqn_policy_v3
+        net = QNetV2(obs_dim=OBS_DIM_V3)
+        net.load_state_dict(torch.load(Path(target), map_location="cpu", weights_only=True))
+        net.eval()
+        return dqn_policy_v3(net)
+    from q_learning.q_learning_pipeline import TabularQLearningAgent, make_ql_policy
+    return make_ql_policy(TabularQLearningAgent.load(Path(target)))
+
+
+def get_policy(name: str):
+    kind, target = policy_specs[name]
+    return _load_single_policy(name, kind, target, RESOURCE_VERSIONS)
+
+
+def simulate_single_episode(model_name: str, test_orders, seed: int, custom_cfg=None, train_max_km=None):
     if train_max_km is None and "train_orders" in globals():
         train_max_km = float(train_orders["distance_km"].quantile(0.95))
-    name = next((name for name, policy in all_policies.items() if policy is policy_fn), None)
-    if name is None:
-        # Unknown callbacks must never collide with a named model's cached route.
-        return _simulate_single_episode(policy_fn, test_orders, seed, custom_cfg, train_max_km)
-    request = dict(model=name, seed=seed, custom=custom_cfg, scale=train_max_km)
-    return route_result("single-trip", RESOURCE_VERSIONS, request,
-        lambda: _simulate_single_episode(policy_fn, test_orders, seed, custom_cfg, train_max_km))
+    request = dict(model=model_name, seed=seed, custom=custom_cfg, scale=train_max_km)
+    return route_result(
+        "single-trip", RESOURCE_VERSIONS, request,
+        lambda: _simulate_single_episode(get_policy(model_name), test_orders, seed, custom_cfg, train_max_km),
+    )
 
 
 def _simulate_single_episode(policy_fn, test_orders, seed: int, custom_cfg=None, train_max_km=None):
@@ -355,21 +254,18 @@ def _simulate_single_episode(policy_fn, test_orders, seed: int, custom_cfg=None,
         env.weather = custom_cfg["weather"]
         env.pos = custom_cfg["start"]
         env.dest = custom_cfg["dest"]
+        env.benchmark_min = CUSTOM_TARGET_MIN
         env.steps = 0
         env.elapsed_min = 0.0
 
     start_pos, dest_pos = env.pos, env.dest
     manhattan_dist = abs(start_pos[0] - dest_pos[0]) + abs(start_pos[1] - dest_pos[1])
     path = [env.pos]
-    actions_taken = []
-    total_reward = 0.0
-    hotspot_hits = 0
-    done = False
+    total_reward, hotspot_hits, done = 0.0, 0, False
     info = {"delivered": False, "steps": 0, "elapsed_min": 0.0}
 
     while not done:
         a = int(policy_fn(env))
-        actions_taken.append(ACTION_LABELS.get(a, str(a)))
         _, r, term, trunc, info = env.step(a)
         total_reward += r
         path.append(env.pos)
@@ -377,355 +273,104 @@ def _simulate_single_episode(policy_fn, test_orders, seed: int, custom_cfg=None,
             hotspot_hits += 1
         done = term or trunc
 
-    on_time = info["delivered"] and (info["elapsed_min"] <= env.benchmark_min)
-    sla_compliant = info["delivered"] and (info["elapsed_min"] <= SLA_LIMIT_MIN)
-    eff = (manhattan_dist / max(1, info["steps"])) * 100.0 if info["delivered"] else 0.0
-
+    target_min = round(float(env.benchmark_min), 1)
+    delivered = bool(info["delivered"])
     return {
         "env": env,
         "start": start_pos,
         "dest": dest_pos,
         "path": path,
-        "actions": actions_taken,
         "reward": round(total_reward, 2),
-        "steps": info["steps"],
-        "efficiency_pct": round(min(100.0, eff), 1),
-        "minutes": round(info["elapsed_min"], 1),
-        "benchmark_min": round(env.benchmark_min, 1),
-        "delivered": info["delivered"],
-        "on_time": on_time,
-        "sla_compliant": sla_compliant,
+        "steps": int(info["steps"]),
+        "min_steps": int(manhattan_dist),
+        "minutes": round(float(info["elapsed_min"]), 1),
+        "target_min": target_min,
+        "delivered": delivered,
+        "on_time": delivered and (float(info["elapsed_min"]) <= target_min),
         "hotspot_hits": hotspot_hits,
     }
-
-
-def build_real_order_batch(
-    primary_order: dict,
-    test_meta: pd.DataFrame,
-    n_deliveries: int,
-    diff_restaurants: bool,
-    primary_sim: dict,
-    policy_fn,
-    test_orders: pd.DataFrame,
-    include_pickup_leg: bool = True,
-    radius_km: float = 2.5,
-    custom_cfg: dict = None,
-):
-    """Group nearby dataset orders, or illustrative stops for a custom trip,
-    then estimate the drop-off sequence under the 45-minute target."""
-    letters = ["A", "B", "C"]
-    batch_orders = [
-        {
-            "tag": "A",
-            "order_id": primary_order["order_id"],
-            "order_type": primary_order["order_type"],
-            "rest_lat": float(primary_order["rest_lat"]),
-            "rest_lon": float(primary_order["rest_lon"]),
-            "cust_lat": float(primary_order["cust_lat"]),
-            "cust_lon": float(primary_order["cust_lon"]),
-            "sla_min": float(primary_order["sla_min"]),
-            "leg_minutes": float(primary_sim["minutes"]),
-        }
-    ]
-
-    if n_deliveries > 1:
-        city_df = (test_meta[
-            (test_meta["city_name"] == primary_order["city"])
-            & (test_meta["ID"] != primary_order["order_id"])
-        ].copy() if not custom_cfg else pd.DataFrame())
-
-        if not city_df.empty:
-            city_df["rest_dist_km"] = haversine_km(
-                primary_order["rest_lat"],
-                primary_order["rest_lon"],
-                city_df["Restaurant_latitude"],
-                city_df["Restaurant_longitude"],
-            )
-            city_df["time_diff_min"] = (city_df["order_min"] - primary_order["order_min"]).abs()
-            nearby = city_df[(city_df["rest_dist_km"] <= radius_km) & (city_df["rest_dist_km"] > 0.05)]
-            if len(nearby) < (n_deliveries - 1):
-                nearby = city_df[city_df["rest_dist_km"] > 0.05]
-            nearby = nearby.sort_values(["rest_dist_km", "time_diff_min"]).head(n_deliveries - 1)
-        else:
-            nearby = pd.DataFrame()
-
-        for idx in range(1, n_deliveries):
-            tag = letters[idx]
-            sub_sim = simulate_single_episode(
-                policy_fn, test_orders, int(primary_order["seed"]) + idx * 19, custom_cfg
-            )
-            if idx <= len(nearby):
-                r_row = nearby.iloc[idx - 1]
-                r_lat = float(r_row["Restaurant_latitude"]) if diff_restaurants else float(primary_order["rest_lat"])
-                r_lon = float(r_row["Restaurant_longitude"]) if diff_restaurants else float(primary_order["rest_lon"])
-                c_lat = float(r_row["Delivery_location_latitude"])
-                c_lon = float(r_row["Delivery_location_longitude"])
-                o_id = str(r_row["ID"])
-                o_type = str(r_row["Type_of_order"]).strip()
-                o_sla = float(r_row["time_taken"])
-            else:
-                d_lat = primary_order["cust_lat"] - primary_order["rest_lat"]
-                d_lon = primary_order["cust_lon"] - primary_order["rest_lon"]
-                r_lat = (
-                    float(primary_order["rest_lat"] + d_lat * 0.18 * idx + 0.005)
-                    if diff_restaurants
-                    else float(primary_order["rest_lat"])
-                )
-                r_lon = (
-                    float(primary_order["rest_lon"] + d_lon * 0.18 * idx - 0.005)
-                    if diff_restaurants
-                    else float(primary_order["rest_lon"])
-                )
-                c_lat = float(primary_order["cust_lat"] + d_lat * 0.25 * idx + 0.007)
-                c_lon = float(primary_order["cust_lon"] + d_lon * 0.25 * idx - 0.007)
-                o_id = f"{primary_order['order_id']}-{tag}"
-                o_type = primary_order["order_type"]
-                o_sla = float(primary_order["sla_min"])
-
-            dist_to_cust_a = float(haversine_km(primary_order["cust_lat"], primary_order["cust_lon"], c_lat, c_lon))
-            if dist_to_cust_a > 4.5:
-                c_lat = float(primary_order["cust_lat"] + (c_lat - primary_order["cust_lat"]) * (2.5 / dist_to_cust_a))
-                c_lon = float(primary_order["cust_lon"] + (c_lon - primary_order["cust_lon"]) * (2.5 / dist_to_cust_a))
-
-            batch_orders.append({
-                "tag": tag,
-                "order_id": o_id,
-                "order_type": o_type,
-                "rest_lat": r_lat,
-                "rest_lon": r_lon,
-                "cust_lat": c_lat,
-                "cust_lon": c_lon,
-                "sla_min": o_sla,
-                "leg_minutes": round(sub_sim["minutes"] * 0.42, 1),
-            })
-
-    # Compute pickup timestamps & pickup distance
-    total_batch_km = float(primary_order["distance_km"])
-    if include_pickup_leg:
-        total_batch_km += round(float(primary_order["distance_km"]) * 0.28, 2)
-
-    elapsed = 0.0
-    pickup_times = {}
-    for i, item in enumerate(batch_orders):
-        if i > 0:
-            if diff_restaurants:
-                d_km = float(
-                    haversine_km(
-                        batch_orders[i - 1]["rest_lat"],
-                        batch_orders[i - 1]["rest_lon"],
-                        item["rest_lat"],
-                        item["rest_lon"],
-                    )
-                )
-                total_batch_km += d_km
-                elapsed += round(max(2.0, d_km * 2.4), 1)
-            else:
-                elapsed += 1.0
-        pickup_times[item["tag"]] = round(elapsed, 1)
-        item["pickup_min"] = pickup_times[item["tag"]]
-
-    last_pickup_lat = batch_orders[-1]["rest_lat"]
-    last_pickup_lon = batch_orders[-1]["rest_lon"]
-
-    # Optimize drop-off permutation to prevent >45m SLA breaches
-    best_perm = tuple(range(len(batch_orders)))
-    best_score = float("inf")
-    for perm in permutations(range(len(batch_orders))):
-        t_cur = elapsed
-        cur_lat, cur_lon = last_pickup_lat, last_pickup_lon
-        penalty = 0.0
-        for step_k, idx in enumerate(perm):
-            bo = batch_orders[idx]
-            if step_k == 0 and idx == 0:
-                leg_t = primary_sim["minutes"]
-            else:
-                d_km = float(haversine_km(cur_lat, cur_lon, bo["cust_lat"], bo["cust_lon"]))
-                leg_t = max(3.5, round(d_km * 2.6, 1)) if step_k > 0 else primary_sim["minutes"]
-            t_cur += leg_t
-            wait_min = t_cur - pickup_times[bo["tag"]]
-            if wait_min > SLA_LIMIT_MIN:
-                penalty += (wait_min - SLA_LIMIT_MIN) * 50.0
-            penalty += wait_min
-            cur_lat, cur_lon = bo["cust_lat"], bo["cust_lon"]
-        if penalty < best_score:
-            best_score = penalty
-            best_perm = perm
-
-    t_cur = elapsed
-    cur_lat, cur_lon = last_pickup_lat, last_pickup_lon
-    dropoff_sequence = []
-    sla_rows = []
-    for step_k, idx in enumerate(best_perm):
-        bo = batch_orders[idx]
-        if step_k == 0:
-            leg_t = primary_sim["minutes"]
-        else:
-            d_km = float(haversine_km(cur_lat, cur_lon, bo["cust_lat"], bo["cust_lon"]))
-            total_batch_km += d_km
-            leg_t = max(3.5, round(d_km * 2.5, 1))
-        t_cur = round(t_cur + leg_t, 1)
-        wait_from_pickup = round(t_cur - pickup_times[bo["tag"]], 1)
-        is_compliant = wait_from_pickup <= SLA_LIMIT_MIN
-
-        bo_copy = dict(bo)
-        bo_copy["pickup_min"] = pickup_times[bo["tag"]]
-        bo_copy["dropoff_min"] = t_cur
-        bo_copy["wait_min"] = wait_from_pickup
-        bo_copy["leg_min"] = leg_t
-        bo_copy["sla_compliant"] = is_compliant
-        dropoff_sequence.append(bo_copy)
-
-        sla_rows.append({
-            "Order ID": f"Order {bo['tag']} ({bo['order_id']})",
-            "Pickup ETA": f"+{pickup_times[bo['tag']]:.1f}m",
-            "Dropoff ETA": f"+{t_cur:.1f}m",
-            "Transit Wait": f"{wait_from_pickup:.1f} min",
-            "SLA Status": "Compliant" if is_compliant else "Breached",
-        })
-        cur_lat, cur_lon = bo["cust_lat"], bo["cust_lon"]
-
-    batch_summary = {
-        "total_km": round(total_batch_km, 2),
-        "total_duration_min": round(t_cur, 1),
-        "max_wait_min": max(d["wait_min"] for d in dropoff_sequence),
-        "all_compliant": all(d["sla_compliant"] for d in dropoff_sequence),
-    }
-    return batch_orders, dropoff_sequence, pd.DataFrame(sla_rows), batch_summary
 
 
 def grid_to_gps_mapper(start_rc, dest_rc, rest_lat, rest_lon, cust_lat, cust_lon):
     sr, sc = start_rc
     dr, dc = dest_rc
-
-    z_G = complex(dc - sc, -(dr - sr))
-    if abs(z_G) < 1e-6:
-        z_G = complex(3.0, 0.0)
+    z_g = complex(dc - sc, -(dr - sr))
+    if abs(z_g) < 1e-6:
+        z_g = complex(3.0, 0.0)
     z_gps = complex(cust_lon - rest_lon, cust_lat - rest_lat)
-    scale_rot = z_gps / z_G
+    scale_rot = z_gps / z_g
 
     def to_latlon(r: float, c: float):
-        z_g = complex(c - sc, -(r - sr))
-        offset = z_g * scale_rot
+        offset = complex(c - sc, -(r - sr)) * scale_rot
         return float(rest_lat + offset.imag), float(rest_lon + offset.real)
 
     return to_latlon
 
 
-def extract_route_waypoints(path, to_latlon, rest_lat, rest_lon, cust_lat, cust_lon):
+def extract_route_waypoints(path, to_latlon, rest_lat, rest_lon, cust_lat, cust_lon, delivered: bool = True):
+    end_pt = [cust_lat, cust_lon] if delivered else list(to_latlon(*path[-1]))
     if len(path) <= 2:
-        return [[rest_lat, rest_lon], [cust_lat, cust_lon]]
+        return [[rest_lat, rest_lon], end_pt]
 
-    corners = []
-    for i in range(1, len(path) - 1):
-        r_prev, c_prev = path[i - 1]
-        r_curr, c_curr = path[i]
-        r_next, c_next = path[i + 1]
-        if (r_curr - r_prev, c_curr - c_prev) != (r_next - r_curr, c_next - c_curr):
-            corners.append(path[i])
-
-    if len(corners) == 1:
-        chosen = [corners[0]]
-    elif len(corners) >= 2:
-        chosen = [corners[0], corners[-1]]
-    else:
+    corners = [
+        path[i] for i in range(1, len(path) - 1)
+        if (path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1])
+        != (path[i + 1][0] - path[i][0], path[i + 1][1] - path[i][1])
+    ]
+    if not corners:
         chosen = [path[len(path) // 2]]
+    elif len(corners) <= 4:
+        chosen = corners
+    else:
+        idxs = np.linspace(0, len(corners) - 1, 4, dtype=int)
+        chosen = [corners[int(i)] for i in dict.fromkeys(idxs)]
 
     waypoints = [[rest_lat, rest_lon]]
     for r, c in chosen:
         lat, lon = to_latlon(r, c)
         waypoints.append([lat, lon])
-    waypoints.append([cust_lat, cust_lon])
+    waypoints.append(end_pt)
     return waypoints
+
+
+def _fetch_osrm_http(waypoints_tuple):
+    return fetch_osrm_road_cached(waypoints_tuple, timeout=8.0)
 
 
 @st.cache_data(show_spinner=False, ttl=3600)
 def fetch_osrm_road_geometry(waypoints_tuple):
-    coord_str = ";".join(f"{lon:.5f},{lat:.5f}" for lat, lon in waypoints_tuple)
-    url = f"https://router.project-osrm.org/route/v1/driving/{coord_str}?overview=full&geometries=geojson"
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "FoodDeliveryRouteApp/1.0"})
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            if data.get("code") == "Ok" and data.get("routes"):
-                geojson_coords = data["routes"][0]["geometry"]["coordinates"]
-                return [[float(c[1]), float(c[0])] for c in geojson_coords]
-    except Exception:
-        pass
-    return [list(pt) for pt in waypoints_tuple]
+    return _fetch_osrm_http(waypoints_tuple)
+
+
+@st.cache_data(show_spinner=False, ttl=3600)
+def fetch_osrm_batch(waypoints_list):
+    if len(waypoints_list) <= 1:
+        return [_fetch_osrm_http(w) for w in waypoints_list]
+    with ThreadPoolExecutor(max_workers=len(waypoints_list)) as pool:
+        return list(pool.map(_fetch_osrm_http, waypoints_list))
 
 
 def make_pin_icon(symbol: str, label: str, bg_color: str, border_color: str) -> folium.DivIcon:
-    """Create a crisp HTML badge marker with Store (🏪) or Home (🏠) icon and compact label."""
     html = f"""
     <div style="
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        background: {bg_color};
-        color: #FFFFFF;
-        border: 2px solid {border_color};
-        border-radius: 16px;
-        padding: 3px 9px;
+        display: inline-flex; align-items: center; gap: 4px;
+        background: {bg_color}; color: #FFFFFF; border: 2px solid {border_color};
+        border-radius: 16px; padding: 3px 9px;
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-        font-size: 11.5px;
-        font-weight: 700;
-        white-space: nowrap;
-        box-shadow: 0 2px 5px rgba(15,23,42,0.28);
-        transform: translate(-50%, -50%);
+        font-size: 11.5px; font-weight: 700; white-space: nowrap;
+        box-shadow: 0 2px 5px rgba(15,23,42,0.28); transform: translate(-50%, -50%);
     ">
-        <span style="font-size: 13px;">{symbol}</span>
-        <span>{label}</span>
+        <span style="font-size: 13px;">{symbol}</span><span>{label}</span>
     </div>
     """
     return folium.DivIcon(html=html, icon_size=(120, 28), icon_anchor=(60, 14))
 
 
-def synthetic_rider_point(rest_lat, rest_lon, cust_lat, cust_lon):
-    """Fallback point a little behind the restaurant (opposite the customer). Not checked against land."""
-    d_lat = (cust_lat - rest_lat) * 0.32
-    d_lon = (cust_lon - rest_lon) * 0.32
-    return rest_lat - d_lat + (d_lon * 0.35), rest_lon - d_lon - (d_lat * 0.35)
-
-
-def pick_rider_start(order_meta: dict, test_meta: pd.DataFrame, min_km: float = 0.8, max_km: float = 3.0):
-    """Start the rider at a real past drop-off address 0.8-3 km from the restaurant in the same city
-    (riders usually wait near their last delivery). Real addresses keep the pin on land instead of in a
-    lake or river; among the candidates, pick the one nearest the old synthetic point so the choice is
-    stable and the rider still approaches from the side away from the customer."""
-    rest_lat, rest_lon = float(order_meta["rest_lat"]), float(order_meta["rest_lon"])
-    target_lat, target_lon = synthetic_rider_point(
-        rest_lat, rest_lon, float(order_meta["cust_lat"]), float(order_meta["cust_lon"])
-    )
-    city = test_meta[test_meta["city_name"] == order_meta["city"]]
-    pts = city[["Delivery_location_latitude", "Delivery_location_longitude"]].drop_duplicates()
-    if pts.empty:
-        return None
-    d_rest = haversine_km(rest_lat, rest_lon, pts.iloc[:, 0], pts.iloc[:, 1])
-    cand = pts[(d_rest >= min_km) & (d_rest <= max_km)]
-    if cand.empty:
-        cand = pts[d_rest > 0.3]
-    if cand.empty:
-        return None
-    d_target = haversine_km(target_lat, target_lon, cand.iloc[:, 0], cand.iloc[:, 1])
-    best = cand.iloc[int(np.argmin(np.asarray(d_target)))]
-    return float(best.iloc[0]), float(best.iloc[1])
-
-
-def build_route_map(
-    order_meta: dict,
-    sims: dict,
-    primary_model: str,
-    show_hotspots: bool,
-    include_pickup_leg: bool = True,
-    batch_orders: list = None,
-    dropoff_sequence: list = None,
-    diff_restaurants: bool = True,
-    rider_start: tuple = None,
-):
+def build_route_map(order_meta: dict, sims: dict, primary_model: str):
     first_sim = sims[primary_model]
     env = first_sim["env"]
-    custom_map = order_meta["order_id"] == "Custom A"
-    first_order_label = "Custom trip" if custom_map else f"Order #{order_meta['order_id']}"
+    custom_map = order_meta["order_id"] == "Custom"
+    order_label = "Custom trip" if custom_map else f"Order #{order_meta['order_id']}"
     sr, sc = first_sim["start"]
     dr, dc = first_sim["dest"]
 
@@ -735,212 +380,103 @@ def build_route_map(
 
     m = folium.Map(
         location=[(rest_lat + cust_lat) / 2.0, (rest_lon + cust_lon) / 2.0],
-        zoom_start=13,
-        tiles="OpenStreetMap",
-        control_scale=True,
-        scrollWheelZoom=False,
+        zoom_start=13, tiles="OpenStreetMap", control_scale=True, scrollWheelZoom=False,
     )
 
-    # Distinct heavy traffic zone markers instead of generic floating circles
-    if show_hotspots:
-        min_r, max_r = max(0, min(sr, dr) - 1), min(env.n - 1, max(sr, dr) + 1)
-        min_c, max_c = max(0, min(sc, dc) - 1), min(env.n - 1, max(sc, dc) + 1)
-        for r in range(min_r, max_r + 1):
-            for c in range(min_c, max_c + 1):
-                if env.hotspots[r, c] and (r, c) != (sr, sc) and (r, c) != (dr, dc):
-                    h_lat, h_lon = to_latlon(r, c)
-                    folium.Marker(
-                        location=[h_lat, h_lon],
-                        tooltip=f"Heavy Traffic Zone ({r}, {c}) — 2.0x Travel Delay",
-                        icon=folium.DivIcon(
-                            html="""
-                            <div style="
-                                width: 22px; height: 22px;
-                                background: rgba(245, 158, 11, 0.92);
-                                color: #FFFFFF;
-                                border: 2px solid #B45309;
-                                border-radius: 50%;
-                                display: flex; align-items: center; justify-content: center;
-                                font-size: 11px; font-weight: 700;
-                                box-shadow: 0 1px 4px rgba(0,0,0,0.25);
-                                transform: translate(-50%, -50%);
-                            ">!</div>
-                            """,
-                            icon_size=(22, 22),
-                            icon_anchor=(11, 11),
-                        ),
-                    ).add_to(m)
+    min_r, max_r = max(0, min(sr, dr) - 1), min(env.n - 1, max(sr, dr) + 1)
+    min_c, max_c = max(0, min(sc, dc) - 1), min(env.n - 1, max(sc, dc) + 1)
+    for r in range(min_r, max_r + 1):
+        for c in range(min_c, max_c + 1):
+            if env.hotspots[r, c] and (r, c) != (sr, sc) and (r, c) != (dr, dc):
+                h_lat, h_lon = to_latlon(r, c)
+                folium.Marker(
+                    location=[h_lat, h_lon],
+                    tooltip="Traffic jam zone (2× slower)",
+                    icon=folium.DivIcon(
+                        html="""
+                        <div style="
+                            width: 22px; height: 22px; background: rgba(245, 158, 11, 0.92);
+                            color: #FFFFFF; border: 2px solid #B45309; border-radius: 50%;
+                            display: flex; align-items: center; justify-content: center;
+                            font-size: 11px; font-weight: 700; box-shadow: 0 1px 4px rgba(0,0,0,0.25);
+                            transform: translate(-50%, -50%);
+                        ">!</div>
+                        """,
+                        icon_size=(22, 22), icon_anchor=(11, 11),
+                    ),
+                ).add_to(m)
 
-    all_lats = [rest_lat, cust_lat]
-    all_lons = [rest_lon, cust_lon]
-
-    # Leg 0: Rider starting location -> Rest A
-    if include_pickup_leg:
-        if rider_start is not None:
-            rider_lat, rider_lon = rider_start
-        else:
-            rider_lat, rider_lon = synthetic_rider_point(rest_lat, rest_lon, cust_lat, cust_lon)
-        pickup_coords = fetch_osrm_road_geometry(((rider_lat, rider_lon), (rest_lat, rest_lon)))
-        if len(pickup_coords) > 2:
-            # OSRM's route starts on the nearest drivable road: put the rider pin there
-            rider_lat, rider_lon = pickup_coords[0]
-        for lat, lon in pickup_coords:
-            all_lats.append(lat)
-            all_lons.append(lon)
-
-        folium.PolyLine(
-            locations=pickup_coords,
-            color="#16A34A",
-            weight=3.8,
-            opacity=0.88,
-            dash_array="6, 6",
-            tooltip=f"Rider Dispatch -> Pickup Rest A ({first_order_label})",
-        ).add_to(m)
-
-        folium.Marker(
-            location=[rider_lat, rider_lon],
-            tooltip=f"Rider Origin | Dispatched for {first_order_label} (t = 0.0 min)",
-            icon=make_pin_icon("🛵", "Rider", "#EA580C", "#9A3412"),
-        ).add_to(m)
-
-    # Pickup sequence across batched restaurants (Rest A -> Rest B -> Rest C)
-    last_rest_lat, last_rest_lon = rest_lat, rest_lon
-    if batch_orders and len(batch_orders) > 1 and diff_restaurants:
-        for b_idx in range(1, len(batch_orders)):
-            bo = batch_orders[b_idx]
-            r_lat, r_lon = bo["rest_lat"], bo["rest_lon"]
-            p_coords = fetch_osrm_road_geometry(((last_rest_lat, last_rest_lon), (r_lat, r_lon)))
-            for lat, lon in p_coords:
-                all_lats.append(lat)
-                all_lons.append(lon)
-
-            folium.PolyLine(
-                locations=p_coords,
-                color="#16A34A",
-                weight=3.8,
-                opacity=0.88,
-                dash_array="6, 6",
-                tooltip=f"Pickup Leg: Rest {batch_orders[b_idx - 1]['tag']} -> Rest {bo['tag']} (ETA: +{bo['pickup_min']} min)",
-            ).add_to(m)
-
-            folium.Marker(
-                location=[r_lat, r_lon],
-                tooltip=(
-                    f"Pickup Rest {bo['tag']} | "
-                    f"{'Custom order' if custom_map else 'Order #' + str(bo['order_id'])} | "
-                    f"Pickup ETA: +{bo['pickup_min']} min"
-                ),
-                icon=make_pin_icon("🏪", f"Pickup {bo['tag']}", "#15803D", "#14532D"),
-            ).add_to(m)
-            last_rest_lat, last_rest_lon = r_lat, r_lon
-
-    first_drop = dropoff_sequence[0] if dropoff_sequence else {
-        "cust_lat": cust_lat,
-        "cust_lon": cust_lon,
-        "tag": "A",
-        "order_id": order_meta["order_id"],
-        "dropoff_min": first_sim["minutes"],
+    all_lats, all_lons = [rest_lat, cust_lat], [rest_lon, cust_lon]
+    ordered_names = [primary_model] + [k for k in sims if k != primary_model]
+    waypoints_by_model = {
+        m_name: tuple(
+            tuple(pt)
+            for pt in extract_route_waypoints(
+                sims[m_name]["path"], to_latlon, rest_lat, rest_lon, cust_lat, cust_lon,
+                delivered=sims[m_name]["delivered"],
+            )
+        )
+        for m_name in ordered_names
     }
-    first_cust_lat, first_cust_lon = first_drop["cust_lat"], first_drop["cust_lon"]
+    road_by_model = dict(
+        zip(ordered_names, fetch_osrm_batch(tuple(waypoints_by_model[m] for m in ordered_names)))
+    )
 
-    # Draw the direct-route dashes last so the blue route remains visible in their gaps.
-    ordered_models = [primary_model] + [k for k in sims if k != primary_model]
-    for model_name in ordered_models:
+    for model_name in ordered_names:
         sim = sims[model_name]
         is_primary = model_name == primary_model
-        style = ROUTE_STYLES.get(model_name, {"color": "#2563EB", "weight": 4, "dash": None})
+        style = ROUTE_STYLES.get(model_name, {"color": "#2563EB", "weight": 4.6, "dash": None})
         color = "#2563EB" if is_primary else style["color"]
         weight = 4.6 if is_primary else style["weight"]
         dash = None if is_primary else style["dash"]
 
-        waypoints = extract_route_waypoints(
-            sim["path"], to_latlon, last_rest_lat, last_rest_lon, first_cust_lat, first_cust_lon
-        )
-        road_coords = fetch_osrm_road_geometry(tuple(tuple(pt) for pt in waypoints))
-
+        road_coords = road_by_model[model_name]
         for lat, lon in road_coords:
             all_lats.append(lat)
             all_lons.append(lon)
 
         if not is_primary:
-            # A matching white dashed outline keeps the comparison legible on busy map tiles.
             folium.PolyLine(
-                locations=road_coords,
-                color="#FFFFFF",
-                weight=weight + 3,
-                opacity=0.98,
-                dash_array=dash,
-                interactive=False,
+                locations=road_coords, color="#FFFFFF", weight=weight + 3,
+                opacity=0.98, dash_array=dash, interactive=False,
             ).add_to(m)
 
+        route_tip = (
+            f"{model_label(model_name)} · {sim['minutes']:.1f} min"
+            if sim["delivered"] else f"{model_label(model_name)} · did not arrive"
+        )
         folium.PolyLine(
-            locations=road_coords,
-            color=color,
-            weight=weight,
-            opacity=0.92 if is_primary else 1.0,
-            dash_array=dash,
-            tooltip=(f"{model_name} -> Cust {first_drop['tag']} "
-                     f"({'Custom trip' if custom_map else 'Order #' + str(first_drop['order_id'])}): "
-                     f"{sim['minutes']} min"),
+            locations=road_coords, color=color, weight=weight,
+            opacity=0.92 if is_primary else 1.0, dash_array=dash, tooltip=route_tip,
         ).add_to(m)
 
-    # Chained customer drop-offs (Dropoff Cust A -> Dropoff Cust B -> Dropoff Cust C)
-    if dropoff_sequence and len(dropoff_sequence) > 1:
-        prev_lat, prev_lon = first_cust_lat, first_cust_lon
-        for d_idx in range(1, len(dropoff_sequence)):
-            d_stop = dropoff_sequence[d_idx]
-            s_lat, s_lon = d_stop["cust_lat"], d_stop["cust_lon"]
-            leg_coords = fetch_osrm_road_geometry(((prev_lat, prev_lon), (s_lat, s_lon)))
-            for lat, lon in leg_coords:
-                all_lats.append(lat)
-                all_lons.append(lon)
-
-            folium.PolyLine(
-                locations=leg_coords,
-                color="#2563EB",
-                weight=4.2,
-                opacity=0.9,
-                tooltip=(
-                    f"Dropoff Leg: Cust {dropoff_sequence[d_idx - 1]['tag']} -> Cust {d_stop['tag']} "
-                    f"({'Custom order' if custom_map else 'Order #' + str(d_stop['order_id'])}, "
-                    f"ETA: +{d_stop['dropoff_min']}m)"
-                ),
-            ).add_to(m)
-            prev_lat, prev_lon = s_lat, s_lon
-
-    # Store Pickup Marker for Rest A
-    rest_a_label = "Pickup A" if (batch_orders and len(batch_orders) > 1) else "Restaurant"
     folium.Marker(
-        location=[rest_lat, rest_lon],
-        tooltip=(
-            f"Pickup Rest A | {first_order_label} | "
-            f"City: {order_meta['city']} | Pickup ETA: +0.0 min"
-        ),
-        icon=make_pin_icon("🏪", rest_a_label, "#15803D", "#14532D"),
+        location=[rest_lat, rest_lon], tooltip=f"Restaurant · {order_label}",
+        icon=make_pin_icon("🏪", "Restaurant", "#15803D", "#14532D"),
     ).add_to(m)
 
-    # Customer Drop-off Home Markers with Order ID & ETA hover tooltips
-    if dropoff_sequence:
-        for d_stop in dropoff_sequence:
-            if len(dropoff_sequence) == 1 and not first_sim["delivered"]:
-                folium.Marker(
-                    location=[d_stop["cust_lat"], d_stop["cust_lon"]],
-                    tooltip=f"Customer for {'custom trip' if custom_map else 'order #' + str(d_stop['order_id'])} — not reached",
-                    icon=make_pin_icon("🏠", "Customer · not reached", "#DC2626", "#7F1D1D"),
-                ).add_to(m)
-                continue
-            sla_txt = "Compliant" if d_stop["sla_compliant"] else "Breached"
-            bg_c = "#1D4ED8" if d_stop["sla_compliant"] else "#DC2626"
-            bd_c = "#1E3A8A" if d_stop["sla_compliant"] else "#7F1D1D"
-            folium.Marker(
-                location=[d_stop["cust_lat"], d_stop["cust_lon"]],
-                tooltip=(
-                    f"Dropoff Cust {d_stop['tag']} | "
-                    f"{'Custom order' if custom_map else 'Order #' + str(d_stop['order_id'])} | "
-                    f"ETA: +{d_stop['dropoff_min']} min (Wait: {d_stop['wait_min']}m — {sla_txt})"
-                ),
-                icon=make_pin_icon("🏠", f"Drop-off {d_stop['tag']} · {d_stop['dropoff_min']:.0f} min", bg_c, bd_c),
-            ).add_to(m)
+    if not first_sim["delivered"]:
+        stop_lat, stop_lon = to_latlon(*first_sim["path"][-1])
+        all_lats.append(stop_lat)
+        all_lons.append(stop_lon)
+        folium.Marker(
+            location=[stop_lat, stop_lon],
+            tooltip=f"Rider stopped here after {first_sim['steps']} moves",
+            icon=make_pin_icon("🛑", "Stopped here", "#EA580C", "#9A3412"),
+        ).add_to(m)
+        folium.Marker(
+            location=[cust_lat, cust_lon],
+            tooltip=f"Customer ({order_label}) · not reached",
+            icon=make_pin_icon("🏠", "Customer · not reached", "#DC2626", "#7F1D1D"),
+        ).add_to(m)
+    else:
+        bg_c = "#1D4ED8" if first_sim["on_time"] else "#DC2626"
+        bd_c = "#1E3A8A" if first_sim["on_time"] else "#7F1D1D"
+        folium.Marker(
+            location=[cust_lat, cust_lon],
+            tooltip=f"Customer ({order_label}) · {first_sim['minutes']:.1f} min",
+            icon=make_pin_icon("🏠", f"Customer · {first_sim['minutes']:.0f} min", bg_c, bd_c),
+        ).add_to(m)
 
     pad_lat = max((max(all_lats) - min(all_lats)) * 0.16, 0.003)
     pad_lon = max((max(all_lons) - min(all_lons)) * 0.16, 0.003)
@@ -950,18 +486,13 @@ def build_route_map(
     ]
     m.fit_bounds(fit_box)
 
-    # Mount visual legend as a native Leaflet control (bottom-right corner) + OSRM street snapper
     map_var = m.get_name()
-    leaflet_legend_and_snap_js = f"""
+    leaflet_js = f"""
     <script>
     window.addEventListener("load", function() {{
         var mapObj = window["{map_var}"];
         if (mapObj && typeof L !== "undefined") {{
-            // Re-fit once the iframe has its real size (fitBounds at 0px size zooms far out).
             var fitBox = {json.dumps(fit_box)};
-            var showPickup = {json.dumps(bool(include_pickup_leg or (batch_orders and len(batch_orders) > 1 and diff_restaurants)))};
-            var showDirect = {json.dumps('Direct Route (Baseline)' in sims and primary_model != 'Direct Route (Baseline)')};
-            var showTraffic = {json.dumps(bool(show_hotspots))};
             var refit = function() {{ mapObj.invalidateSize(); mapObj.fitBounds(fitBox); }};
             refit();
             if (window.ResizeObserver) {{
@@ -972,7 +503,7 @@ def build_route_map(
                 }}).observe(mapObj.getContainer());
             }}
             var legend = L.control({{position: "bottomright"}});
-            legend.onAdd = function(map) {{
+            legend.onAdd = function() {{
                 var div = L.DomUtil.create("div", "info legend");
                 div.style.background = "rgba(255, 255, 255, 0.96)";
                 div.style.border = "1px solid #CBD5E1";
@@ -984,504 +515,110 @@ def build_route_map(
                 div.style.boxShadow = "0 2px 8px rgba(15, 23, 42, 0.16)";
                 div.style.lineHeight = "1.6";
                 div.innerHTML =
-                    '<div style="font-weight:700;margin-bottom:3px;color:#1E293B;font-size:12px;">Legend</div>' +
+                    '<div style="font-weight:700;margin-bottom:3px;color:#1E293B;font-size:12px;">Map key</div>' +
                     '<div style="display:flex;align-items:center;gap:7px;">' +
                         '<span style="display:inline-block;width:18px;height:3.5px;background:#2563EB;border-radius:2px;"></span>' +
-                        '<span>Chosen route</span>' +
+                        '<span>RL agent route</span>' +
                     '</div>' +
-                    (showPickup ? '<div style="display:flex;align-items:center;gap:7px;">' +
-                        '<span style="display:inline-block;width:18px;height:0;border-top:3px dashed #16A34A;"></span>' +
-                        '<span>Ride to restaurant</span>' +
-                    '</div>' : '') +
-                    (showDirect ? '<div style="display:flex;align-items:center;gap:7px;">' +
+                    '<div style="display:flex;align-items:center;gap:7px;">' +
                         '<span style="display:inline-block;width:18px;height:0;border-top:4px dashed #A21CAF;"></span>' +
-                        '<span>Direct route (purple dashes)</span>' +
-                    '</div>' : '') +
-                    '<div style="display:flex;align-items:center;gap:6px;margin-top:2px;">' +
-                        '<span>🏪 Restaurant</span><span>&middot;</span>' +
-                        '<span>🏠 Customer</span>' +
-                        (showPickup ? '<span>&middot;</span><span>🛵 Rider</span>' : '') +
-                        (showTraffic ? '<span>&middot;</span>' +
+                        '<span>Greedy baseline (ignores jams)</span>' +
+                    '</div>' +
+                    '<div style="display:flex;align-items:center;gap:6px;margin-top:3px;">' +
+                        '<span>🏪 Restaurant</span><span>&middot;</span><span>🏠 Customer</span><span>&middot;</span>' +
                         '<span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;background:#F59E0B;color:#fff;border-radius:50%;font-size:9px;font-weight:700;">!</span>' +
-                        '<span>Traffic jam</span>' : '') +
+                        '<span>Jam</span>' +
                     '</div>';
                 return div;
             }};
             legend.addTo(mapObj);
         }}
-
-        setTimeout(function() {{
-            for (var key in window) {{
-                if (key.indexOf("poly_line_") === 0 && window[key] && typeof window[key].getLatLngs === "function") {{
-                    (function(poly) {{
-                        var pts = poly.getLatLngs();
-                        if (pts && pts.length >= 2 && pts.length <= 6) {{
-                            var coordStr = pts.map(function(p) {{ return p.lng.toFixed(5) + "," + p.lat.toFixed(5); }}).join(";");
-                            var url = "https://router.project-osrm.org/route/v1/driving/" + coordStr + "?overview=full&geometries=geojson";
-                            fetch(url)
-                                .then(function(r) {{ return r.json(); }})
-                                .then(function(data) {{
-                                    if (data && data.code === "Ok" && data.routes && data.routes.length > 0) {{
-                                        var coords = data.routes[0].geometry.coordinates.map(function(c) {{ return [c[1], c[0]]; }});
-                                        poly.setLatLngs(coords);
-                                    }}
-                                }})
-                                .catch(function() {{}});
-                        }}
-                    }})(window[key]);
-                }}
-            }}
-        }}, 120);
     }});
     </script>
     """
-    m.get_root().html.add_child(folium.Element(leaflet_legend_and_snap_js))
+    m.get_root().html.add_child(folium.Element(leaflet_js))
+    primary_anim = {
+        "name": model_label(primary_model),
+        "coords": road_by_model[primary_model],
+        "minutes": float(first_sim["minutes"]),
+        "color": "#2563EB",
+    }
+    baseline_anim = None
+    if "Direct Route (Baseline)" in road_by_model and primary_model != "Direct Route (Baseline)":
+        baseline_anim = {
+            "name": "Greedy",
+            "coords": road_by_model["Direct Route (Baseline)"],
+            "minutes": float(sims["Direct Route (Baseline)"]["minutes"]),
+            "color": "#A21CAF",
+        }
+    m.get_root().html.add_child(folium.Element(leaflet_rider_js(map_var, primary_anim, baseline_anim)))
     return m
 
 
-# ==============================================================================
-# INITIALIZE DATA & MODELS
-# ==============================================================================
-try:
-    with st.spinner("Loading delivery data and trained models..."):
-        train_orders, test_orders, test_meta, catalog_df, all_policies = load_system_resources(RESOURCE_VERSIONS)
-except Exception as exc:
-    st.error(f"Failed to load dataset or model checkpoints: {exc}")
-    st.stop()
+@st.cache_data(show_spinner=False, max_entries=32, ttl=3600)
+def cached_map_html(versions, cache_key, _order_meta, _sims, primary_model: str) -> str:
+    return build_route_map(_order_meta, _sims, primary_model).get_root().render()
 
-WEATHER_ICONS = {0: "☀️", 1: "🌬️", 2: "🌫️", 3: "⛈️"}
-TRAFFIC_ICONS = {0: "🟢", 1: "🟡", 2: "🟠", 3: "🔴"}
 
-# Restaurant (start) and customer (dest) cells on the 10x10 grid for custom scenarios.
-TRIP_PRESETS = {
-    "Short": {"start": (4, 3), "dest": (6, 6)},
-    "Medium": {"start": (2, 1), "dest": (7, 6)},
-    "Cross-town": {"start": (0, 0), "dest": (9, 9)},
-}
+@st.cache_data(show_spinner=False, max_entries=4)
+def cached_part_a_summary(versions):
+    p = BASE_DIR / "compare" / "part_a_summary.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def cached_learning_history(versions):
+    return learning_history()
 
 
 # ==============================================================================
-# SIDEBAR: two numbered choices (order, route planner)
+# PURE NAVIGATION SIDEBAR + LOAD RESOURCES
 # ==============================================================================
 with st.sidebar:
     sidebar_header("app.py")
 
-    # ---- Step 1: Order ----
-    step_head(1, "Choose an order")
-    order_source = st.segmented_control(
-        "Where the order comes from",
-        options=["From dataset", "Make my own"],
-        default="From dataset",
-        label_visibility="collapsed",
-        help="From dataset: choose a recorded order. Make my own: set traffic, weather and distance yourself.",
-    ) or "From dataset"
-    use_custom = order_source == "Make my own"
+try:
+    with st.spinner("Loading delivery data..."):
+        train_orders, test_orders, catalog_df, policy_specs = load_system_resources(RESOURCE_VERSIONS)
+except Exception as exc:
+    st.error(f"Failed to load dataset or model checkpoints: {exc}")
+    st.stop()
 
-    if not use_custom:
-        order_box = st.container()  # the order list is drawn here, above its filters
-        with st.expander("Filter by city or traffic"):
-            city_list = sorted(catalog_df["city"].unique().tolist())
-            selected_city = st.selectbox("City", options=["All cities"] + city_list, index=0)
-            selected_traffic = st.segmented_control(
-                "Traffic at order time",
-                options=["Low", "Medium", "High", "Jam"],
-                selection_mode="single",
-                default=None,
-                help="Leave empty to show all orders.",
-            )
-
-        filtered_cat = catalog_df.copy()
-        if selected_city != "All cities":
-            filtered_cat = filtered_cat[filtered_cat["city"] == selected_city]
-        if selected_traffic:
-            filtered_cat = filtered_cat[filtered_cat["traffic_label"] == selected_traffic]
-        if filtered_cat.empty:
-            st.caption("No orders match those filters, so all orders are shown.")
-            filtered_cat = catalog_df.copy()
-
-        order_options = filtered_cat["seed"].tolist()
-        order_labels = {
-            row["seed"]: f"#{row['order_id']} · {row['city']} · {row['distance_km']} km"
-            for _, row in filtered_cat.iterrows()
-        }
-        selected_seed = order_box.selectbox(
-            f"Order ({len(order_options)} available)",
-            options=order_options,
-            index=order_options.index(7) if 7 in order_options else 0,
-            format_func=lambda s: order_labels[s],
-        )
-        custom_cfg = {"use_custom": False, "hotspot_frac": 0.15}
-    else:
-        selected_seed = 7
-        t_level = st.segmented_control(
-            "Traffic", options=[0, 1, 2, 3], default=3, format_func=lambda x: TRAFFIC_LABELS[x]
-        )
-        w_level = st.segmented_control(
-            "Weather", options=[0, 1, 2, 3], default=0, format_func=lambda x: WEATHER_LABELS[x]
-        )
-        h_pct = st.slider(
-            "Grid squares with traffic jams",
-            5, 35, 15, 5,
-            format="%d%%",
-            help="The simulation has 100 grid squares. Each square has this chance of being congested; driving through one takes twice as long.",
-        )
-        st.caption(
-            f"{h_pct}% means roughly {h_pct} of the 100 grid squares have jams. "
-            "A jam doubles travel time through that square. The map marks only jams near this trip."
-        )
-        h_frac = h_pct / 100.0
-        trip_len = st.segmented_control(
-            "Trip length",
-            options=list(TRIP_PRESETS.keys()),
-            default="Medium",
-            help="Short, Medium and Cross-town use fixed start and customer squares on the AI's 10×10 grid. Each move goes to a neighbouring square; these are not distances in kilometres.",
-        ) or "Medium"
-        (sr, sc), (dr, dc) = TRIP_PRESETS[trip_len]["start"], TRIP_PRESETS[trip_len]["dest"]
-        custom_cfg = {
-            "use_custom": True,
-            "traffic": int(t_level if t_level is not None else 3),
-            "weather": int(w_level if w_level is not None else 0),
-            "hotspot_frac": float(h_frac),
-            "start": (int(sr), int(sc)),
-            "dest": (int(dr), int(dc)),
-        }
-
-    # ---- Step 2: Model ----
-    step_head(2, "Choose a route planner")
-    learned_models = ("Deep Q-Network (DQN)", "Tuned DQN", "Double DQN", "Dueling DQN",
-                      "Dueling Double DQN (D3QN)", "Tabular Q-Learning")
-    policy_names = [name for name in all_policies if name in learned_models]
-    if not policy_names:
-        policy_names = ["Shortest-Time Planner (Dijkstra)"]
-    primary_model = st.selectbox(
-        "Route planner",
-        options=policy_names,
-        index=0,
-        format_func=model_label,
-    )
-    st.markdown(f'<div class="model-hint">{model_desc(primary_model)}</div>', unsafe_allow_html=True)
-    st.caption("This choice changes the route in **Try a route**. **Compare results** shows the five Part A algorithms and the two tuned Part B models.")
-    if TORCH_AVAILABLE and "Dueling Double DQN (D3QN)" not in policy_names:
-        st.caption(
-            "Single-delivery D3QN is unavailable because its trained model is missing here. "
-            "The several-delivery D3QN uses a separate model on its own page."
-        )
-    with st.expander("Map options"):
-        show_baseline = st.toggle(
-            "Show the direct route for comparison",
-            value=False,
-            help="Draw a purple dashed route that ignores traffic beside the chosen blue route.",
-        )
-        show_hotspots = st.toggle("Show traffic jam zones", value=True)
-
-    # This page plans exactly one delivery. Several customers are handled by the
-    # trained multi-order model on the "Several deliveries" page instead.
-    n_choice, match_dataset, diff_restaurants, include_pickup_leg = 1, False, True, False
-    st.caption("Have more than one customer? Choose **Several deliveries** in the sidebar.")
-
-    if not TORCH_AVAILABLE:
-        st.caption("PyTorch is not installed, so only Q-Learning and the baseline models are available.")
-
-# ==============================================================================
-# HEADER & TABS
-# ==============================================================================
-page_hero(
-    "One delivery · Reinforcement learning",
-    "Plan one delivery",
-    "Choose an order and route planner, then see the map and compare results across test orders.",
-    ["Choose an order", "Choose a route planner", "See the route and results"],
-)
-st.write("")
-
-tab_map, tab_compare, tab_learning = st.tabs([
-    "🗺️  1 · Try a route",
-    "📊  2 · Compare results",
-    "🧠  3 · How the AI learns",
-])
-
-# ------------------------------------------------------------------------------
-# TAB 1: PLAN A ROUTE
-# ------------------------------------------------------------------------------
-with tab_map:
-    order_meta = catalog_df.loc[catalog_df["seed"] == int(selected_seed)].iloc[0].to_dict()
-    if use_custom:
-        # Use the sample city's streets as a backdrop, but place the customer from
-        # the chosen grid trip. No sample-order ID or rider metadata describes it.
-        order_meta = dict(order_meta)
-        sr, sc = custom_cfg["start"]
-        dr, dc = custom_cfg["dest"]
-        order_meta["cust_lat"] = order_meta["rest_lat"] - (dr - sr) * 0.002
-        order_meta["cust_lon"] = order_meta["rest_lon"] + (dc - sc) * 0.002
-        order_meta["distance_km"] = float(haversine_km(
-            order_meta["rest_lat"], order_meta["rest_lon"],
-            order_meta["cust_lat"], order_meta["cust_lon"],
-        ))
-        order_meta["order_id"] = "Custom A"
-        order_meta["order_type"] = "Custom trip"
-
-    if match_dataset:
-        n_deliveries = int(np.clip(order_meta.get("multi_count", 1), 1, 3))
-    else:
-        n_deliveries = int(n_choice) if n_choice else 1
-
-    active_models = [primary_model]
-    if show_baseline and "Direct Route (Baseline)" in all_policies and primary_model != "Direct Route (Baseline)":
-        active_models.append("Direct Route (Baseline)")
-    with st.spinner("Planning the route..."):
-        sims = {
-            name: simulate_single_episode(all_policies[name], test_orders, int(selected_seed), custom_cfg)
-            for name in active_models
-        }
-        baseline_sim = (
-            sims["Direct Route (Baseline)"]
-            if "Direct Route (Baseline)" in sims
-            else simulate_single_episode(greedy_policy, test_orders, int(selected_seed), custom_cfg)
-        )
-        primary_sim = sims[primary_model]
-        env_ref = primary_sim["env"]
-
-        batch_orders, dropoff_sequence, sla_df, batch_summary = build_real_order_batch(
-            order_meta,
-            test_meta,
-            n_deliveries,
-            diff_restaurants,
-            primary_sim,
-            all_policies[primary_model],
-            test_orders,
-            include_pickup_leg=include_pickup_leg,
-            custom_cfg=custom_cfg if use_custom else None,
-        )
-
-    time_saved = round(baseline_sim["minutes"] - primary_sim["minutes"], 1)
-    zones_avoided = max(0, baseline_sim["hotspot_hits"] - primary_sim["hotspot_hits"])
-    compliant_count = sum(1 for d in dropoff_sequence if d["sla_compliant"])
-    traffic_lbl = TRAFFIC_LABELS[env_ref.traffic]
-    weather_lbl = WEATHER_LABELS[env_ref.weather]
-
-    if n_deliveries > 1:
-        st.info(
-            "Batch illustration: the selected model plans the first delivery. "
-            "Travel times for additional stops are estimates, not predictions from a multi-order model."
-        )
-    elif primary_sim["delivered"]:
-        arrival = "on time" if primary_sim["sla_compliant"] else "after the 45-minute target"
-        message = (
-            f"{model_label(primary_model)} reaches the customer {arrival} "
-            f"in {primary_sim['minutes']:.1f} minutes. Its route is shown on the map below."
-        )
-        if primary_sim["sla_compliant"]:
-            st.success(message)
-        else:
-            st.warning(message)
-    else:
-        st.warning(
-            f"{model_label(primary_model)} did not reach the customer within the step limit "
-            "on this example. Try another order or model."
-        )
-
-    # ---- Context chips ----
-    place = "Custom scenario" if use_custom else f"{order_meta['city']} · {order_meta['area_type']}"
-    chips = [
-        f"📍 {place}",
-        f"{TRAFFIC_ICONS[env_ref.traffic]} {traffic_lbl} traffic",
-        f"{WEATHER_ICONS[env_ref.weather]} {weather_lbl}",
-        f"🤖 {model_label(primary_model)}",
-    ]
-    if not use_custom:
-        chips.insert(-1, f"🏍️ {order_meta['vehicle_type']}")
-    st.markdown(
-        '<div class="chips">' + "".join(f'<span class="chip">{c}</span>' for c in chips) + "</div>",
-        unsafe_allow_html=True,
-    )
-
-    # ---- KPI cards ----
-    grid_blocks = abs(primary_sim["start"][0] - primary_sim["dest"][0]) + abs(primary_sim["start"][1] - primary_sim["dest"][1])
-    if primary_model == "Direct Route (Baseline)":
-        saved_label, saved_value, saved_sub, saved_tone = "Time difference", "—", "This is the direct route itself", ""
-    elif time_saved > 0:
-        saved_label = "Time saved"
-        saved_value = f"{time_saved:.1f} min"
-        saved_sub = f"faster than the direct route · {zones_avoided} jam{'s' if zones_avoided != 1 else ''} avoided"
-        saved_tone = "good"
-    elif time_saved == 0:
-        saved_label = "Time difference"
-        saved_value, saved_sub, saved_tone = "0 min", "Same time as the direct route", ""
-    else:
-        saved_label = "Extra time"
-        saved_value = f"{abs(time_saved):.1f} min"
-        saved_sub = "slower than the direct route"
-        saved_tone = "bad"
-
-    if batch_summary["all_compliant"]:
-        ontime_value = f"{compliant_count}/{n_deliveries}"
-        ontime_sub, ontime_tone = f"All delivered within {SLA_LIMIT_MIN:.0f} min", "good"
-    else:
-        ontime_value = f"{compliant_count}/{n_deliveries}"
-        ontime_sub = f"Late — longest wait {batch_summary['max_wait_min']:.0f} min"
-        ontime_tone = "bad"
-    if n_deliveries == 1:
-        ontime_value = "Yes" if primary_sim["sla_compliant"] else "No"
-        ontime_sub = (
-            f"Within the {SLA_LIMIT_MIN:.0f}-minute delivery target"
-            if primary_sim["sla_compliant"] else
-            "Destination not reached" if not primary_sim["delivered"] else
-            f"Over the {SLA_LIMIT_MIN:.0f}-minute delivery target"
-        )
-
-    st.markdown(
-        '<div class="kpi-grid">'
-        + html_kpi("⏱️", "Total trip time", f"{batch_summary['total_duration_min']:.0f} min",
-                   f"{n_deliveries} {'order' if n_deliveries == 1 else 'orders'} in this trip")
-        + (
-            html_kpi("📏", "Grid distance", f"{grid_blocks} blocks", "Shortest possible path on the AI's grid")
-            if use_custom
-            else html_kpi("📏", "Distance", f"{batch_summary['total_km']:.1f} km",
-                          f"First delivery leg: {order_meta['distance_km']:.1f} km")
-        )
-        + html_kpi("⚡", saved_label, saved_value, saved_sub, saved_tone)
-        + html_kpi("✅" if batch_summary["all_compliant"] else "⚠️", "On time", ontime_value, ontime_sub, ontime_tone)
-        + "</div>",
-        unsafe_allow_html=True,
-    )
-
-    # ---- Map + trip plan ----
-    col_map, col_plan = st.columns([2.15, 1], gap="medium")
-
-    with col_map:
-        if use_custom:
-            st.markdown(
-                '<div class="note warm"><span class="note-icon">🧪</span><div><b>Custom scenario.</b> '
-                "The route, times and on-time result come from your traffic, weather and trip settings. "
-                "The restaurant is placed on a sample city street map; the customer pin moves "
-                "with your selected grid trip. These map positions are illustrative, not dataset orders."
-                "</div></div>",
-                unsafe_allow_html=True,
-            )
-        fmap = build_route_map(
-            order_meta,
-            sims,
-            primary_model,
-            show_hotspots,
-            include_pickup_leg=include_pickup_leg,
-            batch_orders=batch_orders,
-            dropoff_sequence=dropoff_sequence,
-            diff_restaurants=diff_restaurants,
-            rider_start=None if use_custom else pick_rider_start(order_meta, test_meta),
-        )
-        st.iframe(fmap.get_root().render(), height=500)
-        st.markdown(
-            '<div class="real-sim">'
-            + ('<span><span class="tag sim">Illustrative</span>Custom restaurant and customer positions</span>'
-               if use_custom else '<span><span class="tag real">Real</span>Sample restaurant and customer locations</span>')
-            + '<span><span class="tag sim">Simulated</span>Grid route, traffic jams and travel time</span>'
-            "<span>ℹ️ The AI plans on a 10×10 grid of city blocks, which is fitted onto the real roads to draw the route.</span>"
-            "</div>",
-            unsafe_allow_html=True,
-        )
-
-    with col_plan:
-        stops = []
-
-        def add_stop(kind: str, icon: str, title: str, meta: str, t_min: float, pill: str = "") -> None:
-            stops.append(
-                f'<div class="stop"><div class="stop-icon {kind}">{icon}</div><div class="stop-body">'
-                f'<div class="stop-row"><span class="stop-title">{title}{pill}</span>'
-                f'<span class="stop-time">{t_min:.0f} min</span></div>'
-                f'<div class="stop-meta">{meta}</div></div></div>'
-            )
-
-        if include_pickup_leg:
-            add_stop("rider", "🛵", "Rider sets off",
-                     "Custom trip" if use_custom else f"Starting in {order_meta['city']}", 0.0)
-
-        if diff_restaurants or n_deliveries == 1:
-            for bo in batch_orders:
-                add_stop("store", "🏪", f"Pick up order {bo['tag']}",
-                         "Custom order" if use_custom else f"#{bo['order_id']} · {bo['order_type']}",
-                         bo["pickup_min"])
-        else:
-            ids = ", ".join(b["tag"] for b in batch_orders)
-            add_stop("store", "🏪", f"Pick up orders {ids}", "All from the same restaurant", 0.0)
-
-        if n_deliveries == 1 and not primary_sim["delivered"]:
-            add_stop("home", "⚠️", "Delivery not completed",
-                     f"Stopped after {primary_sim['steps']} moves", primary_sim["minutes"],
-                     '<span class="pill bad">Not delivered</span>')
-        else:
-            for d_stop in dropoff_sequence:
-                pill = (
-                    '<span class="pill good">On time</span>'
-                    if d_stop["sla_compliant"]
-                    else '<span class="pill bad">Late</span>'
-                )
-                add_stop("home", "🏠", f"Deliver order {d_stop['tag']}",
-                         f"Food in transit {d_stop['wait_min']:.0f} min", d_stop["dropoff_min"], pill)
-
-        facts = [("Delivery promise", f"≤ {SLA_LIMIT_MIN:.0f} min after pickup")]
-        if not use_custom:
-            facts[:0] = [("Order", f"#{order_meta['order_id']}"),
-                         ("Rider rating", f"⭐ {order_meta['rider_rating']:.1f}")]
-        facts_html = "".join(f'<div class="fact"><span>{k}</span><span>{v}</span></div>' for k, v in facts)
-
-        st.markdown(
-            '<div class="panel"><div class="panel-title">Trip plan</div>'
-            '<div class="panel-sub">Stops in order, with minutes since the trip started</div>'
-            f'<div class="stops">{"".join(stops)}</div>'
-            f'<div class="facts">{facts_html}</div></div>',
-            unsafe_allow_html=True,
-        )
-
-    # ---- Optional details ----
-    st.write("")
-    if len(sims) > 1:
-        with st.expander(f"How do the {len(sims)} routes on the map compare?", expanded=False):
-            comp_rows = []
-            for m_name, sim in sims.items():
-                status_label = (
-                    "On time" if sim["sla_compliant"] else ("Late" if sim["delivered"] else "Not delivered")
-                )
-                comp_rows.append({
-                    "Model": model_label(m_name),
-                    "Time (min)": round(sim["minutes"], 1),
-                    "Traffic jams hit": sim["hotspot_hits"],
-                    "Result": status_label,
-                })
-            st.dataframe(
-                pd.DataFrame(comp_rows).style.map(
-                    lambda v: style_sla_status("Compliant" if v == "On time" else ("Breached" if v else "")),
-                    subset=["Result"],
-                ),
-                use_container_width=True,
-                hide_index=True,
-            )
-            st.caption(
-                "Live demo uses the saved single-seed demo checkpoints (e.g. D3QN 30.79). "
-                "Official 5-seed Part A and Part B benchmarks are shown in Data & experiments."
-            )
-
-
-# ------------------------------------------------------------------------------
-# SAVED PART A DATA, shared by tabs 2 and 3 (tab 3 must not depend on tab 2's code)
-# ------------------------------------------------------------------------------
-from compare.learning_view import (catalog as demo_catalog, fastest_time_policy,
-                                   grid_svg, learning_history, load_policy, replay,
-                                   shortest_distance_policy, validation_progress)
-from compare.route_animation import animation_html
-
-PART_A_ORDER = ("Q-Learning", "DQN", "Double DQN", "Dueling DQN", "D3QN")
 record = demo_catalog()
-_summary_path = BASE_DIR / "compare" / "part_a_summary.json"
-part_a_summary = (json.loads(_summary_path.read_text(encoding="utf-8"))
-                  if _summary_path.is_file() else {})
-# Only trust the summary if it comes from the same training run as the saved checkpoints.
-same_run = bool(record) and (part_a_summary.get("source_run") == record.get("source_run")
-                             and part_a_summary.get("data_sha256") == record.get("data_sha256"))
+part_a_summary = cached_part_a_summary(RESOURCE_VERSIONS)
+same_run = bool(record) and (
+    part_a_summary.get("source_run") == record.get("source_run")
+    and part_a_summary.get("data_sha256") == record.get("data_sha256")
+)
 comparison = part_a_summary.get("comparison", []) if same_run else []
 winner = part_a_summary.get("validation_winner") if same_run else None
 by_model = {row["model"]: row for row in comparison}
-has_milestones = bool(record) and any(stage["kind"] == "milestone"
-                                      for details in record["models"].values()
-                                      for stage in details["stages"])
+
+learned_order = ("Dueling DQN", "D3QN", "Double DQN", "DQN", "Q-Learning")
+policy_names = [name for name in learned_order if name in policy_specs] or ["Fastest-Time Planner"]
+default_model = winner if winner in policy_names else policy_names[0]
+
+P1_STEPS = ("Try a Route", "Compare Agents", "How Agents Work")
+P1_BENCH_VIEWS = (
+    "Part A · All 5 RL agents (unseen map)",
+    "Part B · Top 2 after tuning (Dueling DQN vs. D3QN)",
+)
+
+st.session_state.setdefault("p1_step", 0)
+st.session_state.setdefault("p1_preset_name", list(SCENARIO_PRESETS)[0])
+st.session_state.setdefault("p1_selected_seed", 17)
+st.session_state.setdefault("p1_custom_cfg", {"use_custom": False, "hotspot_frac": 0.15})
+st.session_state.setdefault("p1_primary_model", default_model)
+st.session_state.setdefault("p1_view_mode", "🗺️ Street map")
+st.session_state.setdefault("p1_bench_view", P1_BENCH_VIEWS[0])
+st.session_state.setdefault("p1_visual_models", [
+    "Dueling DQN", "D3QN", "Double DQN", "DQN", "Q-Learning",
+    "Greedy (Straight)", "Dijkstra (Oracle)", "Random",
+])
+st.session_state.setdefault("p1_learn_mode_val", "⚔️ Race any 2 agents")
+st.session_state.setdefault("p1_race_left_val", "Greedy (Straight)")
+st.session_state.setdefault("p1_race_right_val", "Dueling DQN")
+st.session_state.setdefault("p1_slider_model_val", default_model)
 
 
 @st.cache_resource(show_spinner=False, max_entries=32)
@@ -1493,22 +630,11 @@ def cached_demo_policy(model_name, stage):
     return demo_policy(model_name, stage["file"], RESOURCE_VERSIONS)
 
 
-def cached_replay(model_name, stage=None):
-    request = dict(model=model_name, stage=stage, seed=int(selected_seed),
-                   custom=custom_cfg, primary_model=primary_model)
-    def compute():
-        if stage is not None:
-            policy = cached_demo_policy(model_name, stage)
-        else:
-            policy = {"shortest": shortest_distance_policy, "fastest": fastest_time_policy}[model_name]
-        return replay(policy, test_orders, primary_sim)
-    return route_result("single-replay", RESOURCE_VERSIONS, request, compute)
-
-
 def stage_options(model_name):
-    """Saved stages in training order: before training -> milestones -> final (-> best if different)."""
-    stages = [stage for stage in record["models"][model_name]["stages"]
-              if (BASE_DIR / "compare" / "checkpoints" / stage["file"]).is_file()]
+    stages = [
+        stage for stage in record["models"][model_name]["stages"]
+        if (BASE_DIR / "compare" / "checkpoints" / stage["file"]).is_file()
+    ]
     final = next((s for s in stages if s["kind"] == "final"), None)
     best = next((s for s in stages if s["kind"] == "best"), None)
     ordered = sorted((s for s in stages if s["kind"] == "milestone"), key=lambda s: s["episode"])
@@ -1519,390 +645,619 @@ def stage_options(model_name):
     labels = []
     for stage in ordered:
         if stage["kind"] == "final":
-            labels.append(("Best validated and final" if best and best["file"] == stage["file"]
-                           else "Final") + f" · {stage['episode']:,} episodes")
+            labels.append(f"Fully trained · {stage['episode']:,} trips")
         elif stage["kind"] == "best":
-            labels.append(f"Best validated · {stage['episode']:,} episodes")
+            labels.append(f"Best saved · {stage['episode']:,} trips")
         else:
-            labels.append(stage["label"])
+            labels.append(stage["label"].replace("episodes", "trips"))
     return ordered, labels
 
 
-# ------------------------------------------------------------------------------
-# TAB 2: COMPARE RESULTS  (answer first, then chart, then details on demand)
-# ------------------------------------------------------------------------------
-SINGLE_TUNE_DIR = BASE_DIR / "d3qn" / "result_single"
-SINGLE_TUNE_MODELS = ("Dueling DQN", "D3QN")
-SINGLE_TUNE_MAPS = {"seen_map_0": "Familiar traffic map",
-                    "unseen_map_202": "Unfamiliar traffic map"}
+ALL_VISUAL_OPTIONS = [
+    "Dueling DQN", "D3QN", "Double DQN", "DQN", "Q-Learning",
+    "Greedy (Straight)", "Dijkstra (Oracle)", "Random",
+]
 
 
-def show_single_tuning_step():
-    """Show Chloe's saved Part B shortlist test, without mixing it with Part A."""
-    summary_path = SINGLE_TUNE_DIR / "final_test_summary.csv"
-    runs_path = SINGLE_TUNE_DIR / "final_test.csv"
-    validation_path = SINGLE_TUNE_DIR / "search_val.csv"
-    paired_path = SINGLE_TUNE_DIR / "paired.csv"
-    if not all(path.is_file() for path in (summary_path, runs_path, validation_path, paired_path)):
-        st.info("The saved single-delivery tuning results are not available on this branch yet.")
-        return
-
-    summary = read_csv(summary_path)
-    runs = read_csv(runs_path)
-    validation = read_csv(validation_path)
-    paired = read_csv(paired_path)
-    required = {"map", "model", "success_rate_mean", "on_time_rate_mean",
-                "avg_delivery_time_min_mean", "avg_steps_mean"}
-    if not required <= set(summary.columns) or not all(
-        {"Dueling DQN", "D3QN"} <= set(summary.loc[summary["map"] == map_id, "model"])
-        for map_id in SINGLE_TUNE_MAPS
-    ):
-        st.info("The saved single-delivery tuned comparison is incomplete.")
-        return
-
-    seeds = runs["train_seed"].nunique()
-    trips = int(paired.loc[paired["metric"] == "on_time", "n_trips"].iloc[0])
-    st.caption("The two shortlisted designs were tuned separately. Their settings were chosen on "
-               f"**validation** deliveries, then each was tested using {seeds} training seeds and "
-               f"{trips} held-out deliveries per seed on each traffic map. These are single models, "
-               "not voting teams.")
-    rates = summary.set_index(["map", "model"])["on_time_rate_mean"]
-    familiar_gap = 100 * (rates["seen_map_0", "Dueling DQN"] - rates["seen_map_0", "D3QN"])
-    unfamiliar_gap = 100 * (rates["unseen_map_202", "Dueling DQN"] - rates["unseen_map_202", "D3QN"])
-    st.success("Tuned **Dueling DQN** had a small on-time edge in these saved tests: "
-               f"+{familiar_gap:.1f} percentage points on the familiar map and "
-               f"+{unfamiliar_gap:.1f} on the unfamiliar map. "
-               "Both completed all test deliveries; this does not prove Dueling DQN is always better.")
-
-    chart = summary[summary["map"].isin(SINGLE_TUNE_MAPS)].copy()
-    chart["Traffic map"] = chart["map"].map(SINGLE_TUNE_MAPS)
-    chart["Orders on time (%)"] = chart["on_time_rate_mean"] * 100
-    st.altair_chart(alt.Chart(chart).mark_bar(cornerRadiusEnd=3).encode(
-        y=alt.Y("model:N", title=None, sort=list(SINGLE_TUNE_MODELS),
-                axis=alt.Axis(labelLimit=180)),
-        x=alt.X("Orders on time (%):Q", title="Orders on time (%)",
-                scale=alt.Scale(domain=[0, 100])),
-        color=alt.Color("model:N", title=None, sort=list(SINGLE_TUNE_MODELS),
-                        scale=alt.Scale(range=["#EA580C", "#CBD5E1"]), legend=None),
-        row=alt.Row("Traffic map:N", title=None, sort=list(SINGLE_TUNE_MAPS.values()),
-                    header=alt.Header(labelAngle=0, labelAlign="left")),
-        tooltip=["Traffic map", "model", alt.Tooltip("Orders on time (%):Q", format=".1f")],
-    ).properties(height=54), width="stretch")
-
-    with st.expander("See the exact numbers and validation settings"):
-        table = chart[["Traffic map", "model", "success_rate_mean", "Orders on time (%)",
-                       "avg_delivery_time_min_mean", "avg_steps_mean"]].copy()
-        table.columns = ["Traffic map", "Model", "Trips completed (%)", "Orders on time (%)",
-                         "Avg completed trip (min)", "Avg delivery steps"]
-        table["Trips completed (%)"] *= 100
-        st.dataframe(table.style.format({
-            "Trips completed (%)": "{:.1f}%", "Orders on time (%)": "{:.1f}%",
-            "Avg completed trip (min)": "{:.1f}", "Avg delivery steps": "{:.2f}",
-        }), hide_index=True, width="stretch")
-        st.caption("Average trip time includes completed trips only. Both models used the same "
-                   "orders and evaluation rules; the unfamiliar map tests new traffic locations.")
-        if {"model", "config_id", "avg_reward", "on_time_rate"} <= set(validation.columns):
-            selected = validation.loc[validation.groupby("model")["avg_reward"].idxmax(),
-                                      ["model", "config_id", "avg_reward", "on_time_rate"]].copy()
-            selected.columns = ["Model", "Selected setting", "Validation reward", "Validation on time (%)"]
-            selected["Validation on time (%)"] *= 100
-            st.markdown("**Settings selected on validation deliveries**")
-            st.dataframe(selected.style.format({"Validation reward": "{:.2f}",
-                                               "Validation on time (%)": "{:.1f}%"}),
-                         hide_index=True, width="stretch")
-        st.caption("The tuning search tried eight settings per design. The chart above reports "
-                   "held-out test results, not the validation scores used to choose settings.")
+def _active_scenario_sim():
+    return simulate_single_episode(
+        st.session_state["p1_primary_model"],
+        test_orders,
+        int(st.session_state["p1_selected_seed"]),
+        st.session_state["p1_custom_cfg"],
+    )
 
 
-with tab_compare:
-    section("Which AI plans one delivery best?",
-            "Saved results: every model drove the same simulated test deliveries. "
-            "Changing your order in the sidebar does not change these numbers.")
-    if record and all(name in by_model for name in PART_A_ORDER) and winner:
-        dueling_test = by_model["Dueling DQN"]
-        d3qn_test = by_model["D3QN"]
-        answer_card(
-            "Answer",
-            f"{winner} · near tie with D3QN",
-            f"Part A selected {winner} on validation deliveries. On separate test deliveries, "
-            f"Dueling DQN and D3QN completed {dueling_test['delivered_pct']:.1f}% and "
-            f"{d3qn_test['delivered_pct']:.1f}% of trips respectively, with {dueling_test['on_time_pct']:.1f}% "
-            f"and {d3qn_test['on_time_pct']:.1f}% on time. The gap is small; this run does not "
-            "prove one design is always better.",
-        )
-    learn_steps([
-        ("Pick a design", "Five AI models are compared under the same Part A rules."),
-        ("Tune", "Dueling DQN and D3QN get tuned settings and face the same held-out trips."),
-    ])
-    compare_steps = ("1 · Pick a design", "2 · Tune")
-    compare_step = st.segmented_control("Show the evidence for", compare_steps,
-                                        default=compare_steps[0], key="single_results_step") or compare_steps[0]
-    if compare_step == compare_steps[1]:
-        show_single_tuning_step()
+def cached_replay(model_name, stage=None, include_brain: bool = False):
+    ref_map = {
+        "shortest": shortest_distance_policy,
+        "fastest": fastest_time_policy,
+        "random": random_baseline_policy,
+    }
+    request = dict(
+        model=model_name, stage=stage, include_brain=include_brain,
+        seed=int(st.session_state["p1_selected_seed"]),
+        custom=st.session_state["p1_custom_cfg"],
+        primary_model=st.session_state["p1_primary_model"],
+    )
+
+    def compute():
+        policy = cached_demo_policy(model_name, stage) if stage is not None else ref_map[model_name]
+        return replay(policy, test_orders, _active_scenario_sim(), include_brain=include_brain)
+
+    return route_result("single-replay", RESOURCE_VERSIONS, request, compute)
+
+
+def _get_visual_route(name: str, include_brain: bool = False):
+    if name == "Greedy (Straight)":
+        return cached_replay("shortest", include_brain=include_brain)
+    if name == "Dijkstra (Oracle)":
+        return cached_replay("fastest", include_brain=include_brain)
+    if name == "Random":
+        return cached_replay("random", include_brain=include_brain)
+    if record and name in record["models"]:
+        stages = record["models"][name]["stages"]
+        stage = next((s for s in stages if s.get("kind") == "best"), stages[0])
+        return cached_replay(name, stage, include_brain=include_brain)
+    return None
+
+
+# ==============================================================================
+# POP-UP DIALOGS (KEEP THE MAIN SCREEN COMPLETELY CLUTTER-FREE)
+# ==============================================================================
+@st.dialog("Customize delivery trip", width="medium", icon="⚙️")
+def p1_trip_dialog():
+    cur_preset = st.session_state["p1_preset_name"]
+    preset_opts = list(SCENARIO_PRESETS)
+    preset_pick = st.selectbox(
+        "Delivery scenario",
+        preset_opts,
+        index=preset_opts.index(cur_preset) if cur_preset in preset_opts else 0,
+    )
+    c_a, c_v = st.columns(2)
+    cur_model = st.session_state["p1_primary_model"]
+    chosen_model = c_a.selectbox(
+        "RL agent",
+        policy_names,
+        index=policy_names.index(cur_model) if cur_model in policy_names else 0,
+        format_func=model_label,
+    )
+    view_opts = ["🗺️ Street map", "🎮 Live moving grid"]
+    cur_view = st.session_state["p1_view_mode"]
+    chosen_view = c_v.selectbox(
+        "Display view",
+        view_opts,
+        index=view_opts.index(cur_view) if cur_view in view_opts else 0,
+    )
+
+    if SCENARIO_PRESETS[preset_pick] is not None:
+        sel_seed = SCENARIO_PRESETS[preset_pick]
+        new_cfg = {"use_custom": False, "hotspot_frac": 0.15}
     else:
-        st.caption("Part A compares the five learned algorithms. Settings are shared; the shortlist "
-                   "comes from validation deliveries and the results below come from test deliveries.")
-        if not record:
-            st.info("No saved Part A checkpoints are available for the five-model comparison.")
-        elif not all(name in by_model for name in PART_A_ORDER):
-            st.info("The five-model test summary is unavailable or does not match these saved checkpoints.")
+        st.divider()
+        cust_mode = st.radio(
+            "Build custom trip",
+            ["Browse 500 real Zomato orders", "Make my own traffic & weather"],
+            horizontal=True,
+            label_visibility="collapsed",
+        )
+        if cust_mode == "Browse 500 real Zomato orders":
+            fc1, fc2 = st.columns(2)
+            city_list = sorted(catalog_df["city"].unique().tolist())
+            sel_city = fc1.selectbox("City", ["All cities"] + city_list)
+            sel_traf = fc2.selectbox("Traffic", ["All", "Low", "Medium", "High", "Jam"])
+            filtered = catalog_df.copy()
+            if sel_city != "All cities":
+                filtered = filtered[filtered["city"] == sel_city]
+            if sel_traf != "All":
+                filtered = filtered[filtered["traffic_label"] == sel_traf]
+            if filtered.empty:
+                filtered = catalog_df.copy()
+            opts = filtered["seed"].tolist()
+            lbls = {
+                r["seed"]: f"#{r['order_id']} · {r['city']} · {r['distance_km']} km ({r['traffic_label']})"
+                for _, r in filtered.iterrows()
+            }
+            sel_seed = int(st.selectbox(f"Order ({len(opts)})", opts, format_func=lambda s: lbls[s]))
+            new_cfg = {"use_custom": False, "hotspot_frac": 0.15}
         else:
-            catalog_models = record.get("models", {})
-            if winner and all(name in catalog_models for name in ("Dueling DQN", "D3QN")):
-                duel_val = catalog_models["Dueling DQN"]["validation"]
-                d3qn_val = catalog_models["D3QN"]["validation"]
-                selection_note = (
-                    "They tied on this measure, so the common validation reward selected Dueling DQN. "
-                    if winner == "Dueling DQN" and duel_val["on_time"] == d3qn_val["on_time"]
-                    else "The shortlist was selected using validation delivery, on-time rate and reward. "
+            mc1, mc2 = st.columns(2)
+            t_lvl = mc1.selectbox("Traffic", [0, 1, 2, 3], index=3, format_func=lambda x: TRAFFIC_LABELS[x])
+            w_lvl = mc2.selectbox("Weather", [0, 1, 2, 3], index=0, format_func=lambda x: WEATHER_LABELS[x])
+            mc3, mc4 = st.columns(2)
+            h_pct = mc3.slider("Jam blocks", 5, 35, 15, 5, format="%d%%")
+            t_len = mc4.selectbox("Distance", list(TRIP_PRESETS), index=1)
+            (sr, sc), (dr, dc) = TRIP_PRESETS[t_len]["start"], TRIP_PRESETS[t_len]["dest"]
+            sel_seed = 7
+            new_cfg = {
+                "use_custom": True,
+                "traffic": int(t_lvl),
+                "weather": int(w_lvl),
+                "hotspot_frac": float(h_pct / 100.0),
+                "start": (int(sr), int(sc)),
+                "dest": (int(dr), int(dc)),
+            }
+
+    if st.button("Apply changes", type="primary", width="stretch"):
+        st.session_state["p1_preset_name"] = preset_pick
+        st.session_state["p1_primary_model"] = chosen_model
+        st.session_state["p1_view_mode"] = chosen_view
+        st.session_state["p1_selected_seed"] = int(sel_seed)
+        st.session_state["p1_custom_cfg"] = new_cfg
+        st.rerun()
+
+
+@st.dialog("Compare options", width="small", icon="⚙️")
+def p1_compare_dialog():
+    cur_b = st.session_state["p1_bench_view"]
+    new_b = st.selectbox(
+        "Benchmark table",
+        P1_BENCH_VIEWS,
+        index=P1_BENCH_VIEWS.index(cur_b) if cur_b in P1_BENCH_VIEWS else 0,
+    )
+    new_models = st.multiselect(
+        "Agents shown on 10×10 grids",
+        options=ALL_VISUAL_OPTIONS,
+        default=st.session_state["p1_visual_models"],
+    )
+    if st.button("Apply", type="primary", width="stretch"):
+        st.session_state["p1_bench_view"] = new_b
+        st.session_state["p1_visual_models"] = new_models or ALL_VISUAL_OPTIONS
+        st.rerun()
+
+
+@st.dialog("Playback options", width="small", icon="⚙️")
+def p1_playback_dialog(model_names):
+    modes = ["⚔️ Race any 2 agents", "📈 Learning Progression Slider"]
+    cur_m = st.session_state["p1_learn_mode_val"]
+    new_m = st.radio("Mode", modes, index=modes.index(cur_m) if cur_m in modes else 0)
+    if new_m == modes[0]:
+        cur_l = st.session_state["p1_race_left_val"]
+        cur_r = st.session_state["p1_race_right_val"]
+        new_l = st.selectbox("Left rider", ALL_VISUAL_OPTIONS, index=ALL_VISUAL_OPTIONS.index(cur_l) if cur_l in ALL_VISUAL_OPTIONS else 5)
+        new_r = st.selectbox("Right rider", ALL_VISUAL_OPTIONS, index=ALL_VISUAL_OPTIONS.index(cur_r) if cur_r in ALL_VISUAL_OPTIONS else 0)
+        new_sm = st.session_state["p1_slider_model_val"]
+    else:
+        cur_sm = st.session_state["p1_slider_model_val"]
+        new_sm = st.selectbox("RL agent", model_names, index=model_names.index(cur_sm) if cur_sm in model_names else 0)
+        new_l, new_r = st.session_state["p1_race_left_val"], st.session_state["p1_race_right_val"]
+    if st.button("Apply", type="primary", width="stretch"):
+        st.session_state["p1_learn_mode_val"] = new_m
+        st.session_state["p1_race_left_val"] = new_l
+        st.session_state["p1_race_right_val"] = new_r
+        st.session_state["p1_slider_model_val"] = new_sm
+        st.rerun()
+
+
+# ==============================================================================
+# HERO + CLEAN 3-STEP PROGRESS BAR
+# ==============================================================================
+page_hero(
+    "One delivery · Interactive demo",
+    "Food Delivery Route Optimization",
+    "Watch reinforcement learning agents dodge traffic jams across the city and beat standard straight-line routing.",
+)
+
+step_idx = int(st.session_state["p1_step"])
+step_progress_bar(step_idx, P1_STEPS)
+
+
+# ==============================================================================
+# STEP 1 · TRY A ROUTE (ZERO CLUTTER — ONE POP-UP BUTTON + NEXT STEP)
+# ==============================================================================
+if step_idx == 0:
+    selected_seed = int(st.session_state["p1_selected_seed"])
+    custom_cfg = st.session_state["p1_custom_cfg"]
+    primary_model = st.session_state["p1_primary_model"]
+    view_mode = st.session_state["p1_view_mode"]
+    preset_name = st.session_state["p1_preset_name"]
+
+    use_custom = bool(custom_cfg.get("use_custom"))
+    order_meta = catalog_df.loc[catalog_df["seed"] == selected_seed].iloc[0].to_dict()
+    if use_custom:
+        order_meta = dict(order_meta)
+        sr, sc = custom_cfg["start"]
+        dr, dc = custom_cfg["dest"]
+        order_meta["cust_lat"] = order_meta["rest_lat"] - (dr - sr) * 0.002
+        order_meta["cust_lon"] = order_meta["rest_lon"] + (dc - sc) * 0.002
+        order_meta["distance_km"] = float(haversine_km(
+            order_meta["rest_lat"], order_meta["rest_lon"],
+            order_meta["cust_lat"], order_meta["cust_lon"],
+        ))
+        order_meta["order_id"] = "Custom"
+        order_meta["order_type"] = "Custom trip"
+        order_meta["target_min"] = CUSTOM_TARGET_MIN
+
+    trip_label = (
+        f"Custom trip ({TRAFFIC_LABELS[custom_cfg['traffic']]} traffic)"
+        if use_custom else (preset_name if SCENARIO_PRESETS.get(preset_name) is not None else f"Order #{order_meta['order_id']} · {order_meta['city']}")
+    )
+    bar_l, bar_r = st.columns([3.5, 1.1], gap="small")
+    with bar_l:
+        st.markdown(
+            f'<div class="trip-chip">'
+            f'<span>📍 <b>{trip_label}</b></span>'
+            f'<span>🤖 Agent: <b>{model_label(primary_model)}</b></span>'
+            f'<span>{view_mode}</span>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+    with bar_r:
+        if st.button("⚙️ Change trip", width="stretch", key="p1_open_trip_dlg"):
+            p1_trip_dialog()
+
+    active_models = [primary_model]
+    if primary_model != "Direct Route (Baseline)":
+        active_models.append("Direct Route (Baseline)")
+
+    with st.spinner("Planning route..."):
+        sims = {
+            name: simulate_single_episode(name, test_orders, selected_seed, custom_cfg)
+            for name in active_models
+        }
+        baseline_sim = sims["Direct Route (Baseline)"]
+        primary_sim = sims[primary_model]
+        env_ref = primary_sim["env"]
+
+    time_saved = round(baseline_sim["minutes"] - primary_sim["minutes"], 1)
+    zones_avoided = max(0, baseline_sim["hotspot_hits"] - primary_sim["hotspot_hits"])
+    target_min = primary_sim["target_min"]
+
+    if not primary_sim["delivered"]:
+        st.warning(f"**{model_label(primary_model)}** ran out of moves before reaching the customer. Try **Dueling DQN** or **D3QN**.")
+    elif time_saved > 0:
+        st.success(
+            f"**{model_label(primary_model)}** arrived in **{primary_sim['minutes']:.1f} min** — "
+            f"**{time_saved:.1f} min faster** than Greedy baseline ({zones_avoided} jam{'s' if zones_avoided != 1 else ''} avoided)."
+        )
+    elif primary_sim["on_time"]:
+        st.success(f"**{model_label(primary_model)}** arrived on time in **{primary_sim['minutes']:.1f} min**.")
+    else:
+        st.warning(f"**{model_label(primary_model)}** arrived in **{primary_sim['minutes']:.1f} min** (target ≤ {target_min:.0f} min).")
+
+    if not primary_sim["delivered"]:
+        kpi_time = html_kpi("⏱️", "Delivery time", "Not reached", f"Stopped after {primary_sim['steps']} moves", "bad")
+        kpi_saved = html_kpi("⚡", "vs. Greedy baseline", "Did not arrive", "Try Dueling DQN or D3QN", "bad")
+    else:
+        kpi_time = html_kpi(
+            "⏱️", "Delivery time", f"{primary_sim['minutes']:.1f} min",
+            f"{'On time' if primary_sim['on_time'] else 'Late'} · target ≤ {target_min:.0f} min",
+            "good" if primary_sim["on_time"] else "bad",
+        )
+        if time_saved > 0:
+            kpi_saved = html_kpi("⚡", "Time saved", f"{time_saved:.1f} min", "Faster than Greedy baseline", "good")
+        elif time_saved == 0:
+            kpi_saved = html_kpi("⚡", "vs. Greedy baseline", "Same time", "No jams blocked Greedy")
+        else:
+            kpi_saved = html_kpi("⚡", "vs. Greedy baseline", f"+{abs(time_saved):.1f} min", "Slower than Greedy", "bad")
+
+    kpi_jams = html_kpi(
+        "🚦", "Traffic jams hit", str(primary_sim["hotspot_hits"]),
+        f"Greedy hit {baseline_sim['hotspot_hits']} · {order_meta['distance_km']:.1f} km",
+        "good" if primary_sim["hotspot_hits"] < baseline_sim["hotspot_hits"] else "",
+    )
+    st.markdown(f'<div class="kpi-grid">{kpi_time}{kpi_saved}{kpi_jams}</div>', unsafe_allow_html=True)
+
+    if view_mode == "🗺️ Street map":
+        col_map, col_plan = st.columns([2.2, 1], gap="medium")
+        with col_map:
+            map_key = (selected_seed, primary_model, json.dumps(custom_cfg, sort_keys=True))
+            map_html = cached_map_html(RESOURCE_VERSIONS, map_key, order_meta, sims, primary_model)
+            st.iframe(map_html, height=480)
+            st.markdown(
+                '<div class="real-sim">'
+                + (
+                    '<span><span class="tag sim">Custom</span>Illustrative street locations</span>'
+                    if use_custom else '<span><span class="tag real">Real</span>Street map & order locations</span>'
                 )
-                st.success(
-                    f"Most promising design on validation: **{winner}**. Dueling DQN and D3QN "
-                    f"were very close ({duel_val['on_time'] * 100:.1f}% vs "
-                    f"{d3qn_val['on_time'] * 100:.1f}% of deliveries on time). "
-                    + selection_note + "Both go on to step 2."
+                + '<span><span class="tag sim">Simulated</span>Agent route, traffic jams & travel time</span>'
+                + "</div>",
+                unsafe_allow_html=True,
+            )
+        with col_plan:
+            pickup_meta = "Custom trip" if use_custom else f"Order #{order_meta['order_id']} · {order_meta['city']}"
+            stops = [
+                '<div class="stop"><div class="stop-icon store">🏪</div><div class="stop-body">'
+                '<div class="stop-row"><span class="stop-title">Pick up at restaurant</span>'
+                '<span class="stop-time">0 min</span></div>'
+                f'<div class="stop-meta">{pickup_meta}</div></div></div>'
+            ]
+            if primary_sim["delivered"]:
+                pill = '<span class="pill good">On time</span>' if primary_sim["on_time"] else '<span class="pill bad">Late</span>'
+                stops.append(
+                    '<div class="stop"><div class="stop-icon home">🏠</div><div class="stop-body">'
+                    f'<div class="stop-row"><span class="stop-title">Deliver to customer{pill}</span>'
+                    f'<span class="stop-time">{primary_sim["minutes"]:.1f} min</span></div>'
+                    f'<div class="stop-meta">{primary_sim["steps"]} moves · {primary_sim["hotspot_hits"]} jam{"s" if primary_sim["hotspot_hits"] != 1 else ""} hit</div>'
+                    '</div></div>'
                 )
-            q_learning = by_model["Q-Learning"]
-            if winner in by_model:
-                best = by_model[winner]
+            else:
+                stops.append(
+                    '<div class="stop"><div class="stop-icon home">⚠️</div><div class="stop-body">'
+                    '<div class="stop-row"><span class="stop-title">Not delivered<span class="pill bad">Timed out</span></span>'
+                    f'<span class="stop-time">{primary_sim["minutes"]:.1f} min</span></div>'
+                    f'<div class="stop-meta">Hit the {primary_sim["steps"]}-move limit</div></div></div>'
+                )
+
+            facts = [
+                ("Traffic", f"{TRAFFIC_ICONS[env_ref.traffic]} {TRAFFIC_LABELS[env_ref.traffic]}"),
+                ("Weather", f"{WEATHER_ICONS[env_ref.weather]} {WEATHER_LABELS[env_ref.weather]}"),
+                ("Target time", f"≤ {target_min:.0f} min"),
+            ]
+            if not use_custom:
+                facts.append(("Rider rating", f"⭐ {order_meta['rider_rating']:.1f}"))
+            facts_html = "".join(f'<div class="fact"><span>{k}</span><span>{v}</span></div>' for k, v in facts)
+            st.markdown(
+                '<div class="panel"><div class="panel-title">Trip details</div>'
+                '<div class="panel-sub">Click ▶ Watch ride on the map to race live</div>'
+                f'<div class="stops">{"".join(stops)}</div>'
+                f'<div class="facts">{facts_html}</div></div>',
+                unsafe_allow_html=True,
+            )
+    else:
+        if record and primary_model in record["models"]:
+            stages_all = record["models"][primary_model]["stages"]
+            best_stage = next((s for s in stages_all if s.get("kind") == "best"), stages_all[0])
+            trace = cached_replay(primary_model, best_stage, include_brain=True)
+            stage_meta = {"label": "Trained agent", "episode": best_stage["episode"]}
+        else:
+            trace = replay(get_policy(primary_model), test_orders, primary_sim, include_brain=True)
+            stage_meta = {"label": "Trained agent", "episode": 4000}
+        st.iframe(animation_html(model_label(primary_model), stage_meta, trace), height=500)
+
+    step_nav_footer("p1_step", step_idx, P1_STEPS)
+
+
+# ==============================================================================
+# STEP 2 · COMPARE AGENTS (BENCHMARKS + ALL-8 VISUAL GRIDS + POP-UP OPTIONS)
+# ==============================================================================
+elif step_idx == 1:
+    h_l, h_r = st.columns([3.5, 1.1])
+    with h_l:
+        section_title("Which RL agent performs best?", "Every agent drove the exact same held-out test deliveries.")
+    with h_r:
+        st.write("")
+        if st.button("⚙️ Options", width="stretch", key="p1_open_cmp_dlg"):
+            p1_compare_dialog()
+
+    if record and all(name in by_model for name in PART_A_ORDER) and winner:
+        dueling_test, d3qn_test = by_model["Dueling DQN"], by_model["D3QN"]
+        answer_card(
+            "Bottom line",
+            f"{winner} & D3QN lead on single-order delivery",
+            f"All four neural RL agents delivered ~100% of orders on unseen traffic maps, far ahead of "
+            f"tabular Q-Learning ({by_model['Q-Learning']['delivered_pct']:.1f}%). "
+            f"Dueling DQN ({dueling_test['on_time_pct']:.1f}% on time) and D3QN ({d3qn_test['on_time_pct']:.1f}%) "
+            "were closely matched.",
+        )
+
+    bench_view = st.session_state["p1_bench_view"]
+    if bench_view.startswith("Part B"):
+        summary_path = SINGLE_TUNE_DIR / "final_test_summary.csv"
+        runs_path = SINGLE_TUNE_DIR / "final_test.csv"
+        paired_path = SINGLE_TUNE_DIR / "paired.csv"
+        if not all(p.is_file() for p in (summary_path, runs_path, paired_path)):
+            st.info("Saved tuning results are not available yet.")
+        else:
+            summary = read_csv(summary_path)
+            chart = summary[summary["map"].isin(SINGLE_TUNE_MAPS)].copy()
+            chart["Traffic map"] = chart["map"].map(SINGLE_TUNE_MAPS)
+            chart["Orders on time (%)"] = chart["on_time_rate_mean"] * 100
+            base = alt.Chart(chart).encode(
+                y=alt.Y("model:N", title=None, sort=list(SINGLE_TUNE_MODELS), axis=alt.Axis(labelLimit=180)),
+                x=alt.X("Orders on time (%):Q", title="Orders on time (%)", scale=alt.Scale(domain=[0, 100])),
+                tooltip=["Traffic map", "model", alt.Tooltip("Orders on time (%):Q", format=".1f")],
+            )
+            bars = base.mark_bar(cornerRadiusEnd=3).encode(
+                color=alt.Color("model:N", title=None, sort=list(SINGLE_TUNE_MODELS),
+                                scale=alt.Scale(range=["#EA580C", "#CBD5E1"]), legend=None),
+            )
+            labels = base.mark_text(align="left", dx=5, fontSize=11, color="#374151").encode(
+                text=alt.Text("Orders on time (%):Q", format=".1f")
+            )
+            st.altair_chart(
+                (bars + labels).properties(height=58).facet(
+                    row=alt.Row("Traffic map:N", title=None, sort=list(SINGLE_TUNE_MAPS.values()),
+                                header=alt.Header(labelAngle=0, labelAlign="left"))
+                ),
+                width="stretch",
+            )
+            with st.expander("See exact numbers & validation-selected settings"):
+                table = chart[["Traffic map", "model", "success_rate_mean", "Orders on time (%)",
+                               "avg_delivery_time_min_mean", "avg_steps_mean"]].copy()
+                table.columns = ["Traffic map", "Agent", "Delivered (%)", "On time (%)", "Avg trip (min)", "Avg moves"]
+                table["Delivered (%)"] *= 100
+                st.dataframe(table.style.format({
+                    "Delivered (%)": "{:.1f}%", "On time (%)": "{:.1f}%",
+                    "Avg trip (min)": "{:.1f}", "Avg moves": "{:.2f}",
+                }), hide_index=True, width="stretch")
+                val_path = SINGLE_TUNE_DIR / "search_val.csv"
+                if val_path.is_file():
+                    validation = read_csv(val_path)
+                    if {"model", "config_id", "avg_reward", "on_time_rate"} <= set(validation.columns):
+                        sel = validation.loc[validation.groupby("model")["avg_reward"].idxmax(),
+                                             ["model", "config_id", "avg_reward", "on_time_rate"]].copy()
+                        sel.columns = ["Agent", "Selected config", "Validation reward", "Validation on time (%)"]
+                        sel["Validation on time (%)"] *= 100
+                        st.markdown("**Best settings chosen on validation deliveries**")
+                        st.dataframe(sel.style.format({
+                            "Validation reward": "{:.2f}", "Validation on time (%)": "{:.1f}%",
+                        }), hide_index=True, width="stretch")
+    elif record and all(name in by_model for name in PART_A_ORDER):
+        results = pd.DataFrame([{
+            "Agent": name,
+            "Delivered (%)": by_model[name]["delivered_pct"],
+            "On time (%)": by_model[name]["on_time_pct"],
+            "Avg trip (min)": by_model[name]["completed_trip_min"],
+        } for name in PART_A_ORDER])
+
+        for col, field in zip(st.columns(2, gap="medium"), ("Delivered (%)", "On time (%)")):
+            with col:
+                st.markdown(f"**{field}**")
+                base = alt.Chart(results).encode(
+                    y=alt.Y("Agent:N", sort=list(PART_A_ORDER), title=None,
+                            axis=alt.Axis(labelLimit=170, labelFontSize=11)),
+                    x=alt.X(f"{field}:Q", title=None, scale=alt.Scale(domain=[0, 118]),
+                            axis=alt.Axis(values=list(range(0, 101, 20)))),
+                    tooltip=["Agent", alt.Tooltip(f"{field}:Q", format=".1f")],
+                )
+                bars = base.mark_bar(cornerRadiusEnd=4, size=18).encode(
+                    color=alt.condition(
+                        alt.datum.Agent == (winner or ""),
+                        alt.value("#EA580C"), alt.value("#CBD5E1"),
+                    )
+                )
+                labels = base.mark_text(align="left", dx=4, fontSize=11, color="#374151").encode(
+                    text=alt.Text(f"{field}:Q", format=".1f")
+                )
+                st.altair_chart((bars + labels).properties(height=190), width="stretch")
+
+        with st.expander("See exact numbers"):
+            st.dataframe(
+                results.style.format({
+                    "Delivered (%)": "{:.1f}%", "On time (%)": "{:.1f}%", "Avg trip (min)": "{:.1f}",
+                }),
+                hide_index=True, width="stretch",
+            )
+
+    st.divider()
+    section_title(
+        "Visual grid comparison on your Step 1 trip",
+        "RL agents beside Greedy (Straight), Dijkstra (Oracle), and Random.",
+    )
+    picked_models = st.session_state["p1_visual_models"]
+    routes = {}
+    for m_name in picked_models:
+        try:
+            rt = _get_visual_route(m_name)
+            if rt is not None:
+                routes[m_name] = rt
+        except (ImportError, FileNotFoundError, ValueError, RuntimeError):
+            pass
+
+    if routes:
+        cols_per_row = min(4, len(routes))
+        cards = st.columns(cols_per_row, gap="small")
+        for idx, (m_name, route) in enumerate(routes.items()):
+            is_win = m_name == winner
+            is_ref = m_name in ("Greedy (Straight)", "Dijkstra (Oracle)", "Random")
+            border_col = "#16a34a" if is_win else ("#94a3b8" if is_ref else "#e2e8f0")
+            tag = " · 🏆" if is_win else (" · ref" if is_ref else "")
+            status = "✅ Delivered" if route["delivered"] else "❌ Timed out"
+            with cards[idx % cols_per_row]:
                 st.markdown(
-                    '<div class="kpi-grid">'
-                    + html_kpi("✅", "Delivered", f"{best['delivered_pct']:.1f}%", f"{winner} · test trips", "good")
-                    + html_kpi("⏱️", "On time", f"{best['on_time_pct']:.1f}%", "Compared with recorded delivery time")
-                    + html_kpi("🛵", "Average delivery", f"{best['completed_trip_min']:.1f} min", "Completed trips only")
-                    + html_kpi("📋", "Q-Learning delivered", f"{q_learning['delivered_pct']:.1f}%",
-                               "Table-based model, for comparison", "bad")
-                    + "</div>",
+                    f'<div style="border:2px solid {border_col};border-radius:10px;padding:10px;margin-bottom:10px;background:#fff">'
+                    f'<div style="font-weight:700;font-size:13.5px;margin-bottom:4px">{m_name}{tag}</div>'
+                    + grid_svg(route)
+                    + f'<div style="font-size:12px;line-height:1.55;margin-top:8px">'
+                    f'{status}<br>{route["minutes"]:.1f} min · {route["steps"]} moves<br>'
+                    f'Jams: {route["hotspot_hits"]} · Score: {route["reward"]:.1f}</div></div>',
                     unsafe_allow_html=True,
                 )
 
-            results = pd.DataFrame([{
-                "Model": name,
-                "Delivered (%)": by_model[name]["delivered_pct"],
-                "On time (%)": by_model[name]["on_time_pct"],
-                "Avg completed delivery (min)": by_model[name]["completed_trip_min"],
-            } for name in PART_A_ORDER])
-            st.markdown("**All five models side by side**")
-            for col, field in zip(st.columns(2, gap="medium"), ("Delivered (%)", "On time (%)")):
-                with col:
-                    st.caption(field)
-                    base = alt.Chart(results).encode(
-                        y=alt.Y("Model:N", sort=list(PART_A_ORDER), title=None,
-                                axis=alt.Axis(labelLimit=170, labelFontSize=11)),
-                        x=alt.X(f"{field}:Q", title=None, scale=alt.Scale(domain=[0, 120]),
-                                axis=alt.Axis(values=list(range(0, 101, 20)))),
-                        tooltip=["Model", alt.Tooltip(f"{field}:Q", format=".1f")])
-                    # The chosen model is drawn in the brand colour; the others in grey.
-                    bars = base.mark_bar(cornerRadiusEnd=4, size=18).encode(
-                        color=alt.condition(alt.datum.Model == (winner or ""),
-                                            alt.value("#EA580C"), alt.value("#CBD5E1")))
-                    labels = base.mark_text(align="left", dx=4, fontSize=11).encode(
-                        text=alt.Text(f"{field}:Q", format=".1f"))
-                    st.altair_chart((bars + labels).properties(height=200), width="stretch")
-            with st.expander("See the exact numbers"):
-                st.dataframe(results.style.format({"Delivered (%)": "{:.1f}%", "On time (%)": "{:.1f}%",
-                                                   "Avg completed delivery (min)": "{:.1f}"}),
-                             hide_index=True, width="stretch")
-                st.caption("**Delivered:** reached the customer within 60 moves. **On time:** simulated minutes "
-                           "compared with the order's recorded delivery time (a benchmark, not a real-road "
-                           "promise). **Average delivery:** completed trips only, so read it with Delivered.")
+        score_rows = [
+            {
+                "Agent / Baseline": m_name,
+                "Type": "Baseline / Oracle" if m_name in ("Greedy (Straight)", "Dijkstra (Oracle)", "Random") else "RL Agent",
+                "Delivered": "Yes" if r["delivered"] else "No",
+                "Time (min)": r["minutes"],
+                "Moves": r["steps"],
+                "Jams hit": r["hotspot_hits"],
+                "Score": r["reward"],
+            }
+            for m_name, r in routes.items()
+        ]
+        st.dataframe(pd.DataFrame(score_rows), hide_index=True, width="stretch")
 
-            # ---- The same five models on the order chosen in the sidebar ----
-            section("Try all five on your order",
-                    "Same restaurant, customer, traffic and jam cells for every model. "
-                    "One trip does not decide the winner; the results above do.")
-            with st.expander("Show the five routes", expanded=False):
-                routes, unavailable = {}, []
-                for model_name in PART_A_ORDER:
-                    if model_name not in record["models"]:
-                        continue
-                    try:
-                        stage = record["models"][model_name]["stages"][0]  # best validated checkpoint
-                        routes[model_name] = cached_replay(model_name, stage)
-                    except (ImportError, FileNotFoundError, ValueError, RuntimeError) as exc:
-                        unavailable.append(f"{model_name}: {exc}")
-                if unavailable:
-                    st.info("Unavailable here: " + "; ".join(unavailable))
-                cards = st.columns(min(3, max(1, len(routes))), gap="small")
-                for index, (model_name, route) in enumerate(routes.items()):
-                    is_winner = model_name == winner
-                    status = "✅ Delivered" if route["delivered"] else "❌ Not delivered"
-                    with cards[index % len(cards)]:
-                        st.markdown(
-                            f'<div style="border:2px solid {"#16a34a" if is_winner else "#e2e8f0"};border-radius:10px;'
-                            'padding:10px;margin-bottom:10px">'
-                            f'<div style="font-weight:700;font-size:14px;margin-bottom:4px">'
-                            f'{model_name}{" · 🏆" if is_winner else ""}</div>'
-                            + grid_svg(route)
-                            + '<div style="font-size:12px;line-height:1.6;margin-top:8px">'
-                            f'{status}<br>{route["steps"]} moves (shortest possible: {route["min_steps"]})<br>'
-                            f'{route["minutes"]:.1f} simulated minutes</div></div>',
-                            unsafe_allow_html=True)
-                st.caption("Red cells are traffic jams: they slow the rider down but are not walls.")
-                if st.toggle("Also show the two non-AI reference routes", value=False, key="show_ai_benchmarks"):
-                    shortest = cached_replay("shortest")
-                    fastest = cached_replay("fastest")
-                    for col, title, route in zip(
-                        st.columns(2),
-                        ("Greedy · shortest distance", "Dijkstra · fastest time (sees the whole map)"),
-                        (shortest, fastest),
-                    ):
-                        with col:
-                            st.markdown(
-                                '<div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px">'
-                                f'<div style="font-weight:700;font-size:14px;margin-bottom:4px">{title}</div>'
-                                + grid_svg(route)
-                                + f'<div style="font-size:12px;margin-top:8px">{route["steps"]} moves · '
-                                  f'{route["minutes"]:.1f} simulated min</div></div>',
-                                unsafe_allow_html=True,
-                            )
+    step_nav_footer("p1_step", step_idx, P1_STEPS)
 
-            # ---- Trust and limitations, kept together and closed by default ----
-            with st.expander("How reliable is this result?"):
-                seeds = len(part_a_summary.get("seeds", []))
-                trips = int(part_a_summary.get("eval_episodes", 0))
-                steps = int(part_a_summary.get("train_steps", 0))
-                st.markdown(
-                    f"- Each model was trained {seeds} times (different random seeds) for {steps:,} steps, then "
-                    f"tested on {trips} deliveries per run under the same rules.\n"
-                    "- The winner is picked on **validation** trips; the numbers above come from separate "
-                    "**test** trips, so the pick is not graded on the data used to choose it.\n"
-                    "- The test uses a different traffic-jam map from training, so it checks that the models "
-                    "generalise rather than memorise one map.\n"
-                    "- Data split: 64% training, 16% validation, 20% test orders. All five models get the same "
-                    "training budget. Q-Learning uses a table; the other four use neural networks.\n"
-                    "- Limits: times are simulated, not real roads. The team had looked at this test split "
-                    "before, so it is not a completely untouched dataset.")
-            st.page_link("pages/3_Data_and_Experiments.py",
-                         label="See data preparation, difficult cases and detailed Part A results", icon="🔬")
 
-# ------------------------------------------------------------------------------
-# TAB 3: HOW THE AI LEARNS  (concept -> watch it -> progress charts -> details)
-# ------------------------------------------------------------------------------
-with tab_learning:
-    section("How the AI learns",
-            "Watch a saved model drive the order or custom trip you selected in the sidebar.")
-    st.markdown("### How learning works")
-    learn_steps([
-        ("Explore", "Before training, the rider picks mostly random moves, so routes wander."),
-        ("Get feedback", "Every move costs time, jams and walls cost extra, and reaching the customer earns a reward."),
-        ("Improve", "After thousands of practice deliveries, it prefers the moves that paid off."),
-    ])
-    st.markdown("### Watch a saved model")
-    st.caption("The model and training stage change the rider's decisions. Your selected order, traffic and "
-               "destination set the trip. Changing the trip does not retrain the model.")
+# ==============================================================================
+# STEP 3 · HOW AGENTS WORK (LIVE RACE / LEARNING PROGRESSION + POP-UP OPTIONS)
+# ==============================================================================
+else:
     if not record:
-        st.info("No saved learning checkpoints are available for this demo.")
+        st.info("No saved learning checkpoints are available.")
     else:
-        # Offer only models whose saved weights load here (the neural models need PyTorch).
-        model_names, unavailable = [], []
-        for name in PART_A_ORDER:
-            if name not in record["models"]:
-                continue
-            try:
-                cached_demo_policy(name, record["models"][name]["stages"][0])
-                model_names.append(name)
-            except ImportError:
-                unavailable.append(name)  # PyTorch missing: say so once, in plain words
-            except (FileNotFoundError, ValueError, RuntimeError) as exc:
-                st.caption(f"{name} could not be loaded: {exc}")
-        if unavailable:
-            st.caption(f"{', '.join(unavailable)} need PyTorch, which is missing or blocked on this computer, "
-                       "so only the other models can be replayed here.")
-        if not model_names:
-            st.info("No saved model could be loaded here, so the learning replay is unavailable.")
-            st.stop()
-        col_model, col_stage = st.columns([1, 2], gap="medium")
-        with col_model:
-            chosen_model = st.selectbox("Model", model_names, key="learning_algorithm",
-                                        index=model_names.index(winner) if winner in model_names else 0)
-        stages, stage_labels = stage_options(chosen_model)
-        if not stages:
-            st.info("No saved checkpoint files were found for this model.")
-        else:
-            with col_stage:
-                chosen_label = st.select_slider("Training stage", options=stage_labels,
-                                                value=stage_labels[-1], key=f"learning_stage_{chosen_model}")
-            chosen_stage = stages[stage_labels.index(chosen_label)]
-            try:
-                selected_route = cached_replay(chosen_model, chosen_stage)
-                st.iframe(animation_html(chosen_model, chosen_stage, selected_route), height=480)
-            except (ImportError, FileNotFoundError, ValueError, RuntimeError) as exc:
-                st.warning(f"This training stage could not be replayed: {exc}")
+        model_names = [
+            name for name in PART_A_ORDER
+            if name in record["models"]
+            and (BASE_DIR / "compare" / "checkpoints" / record["models"][name]["stages"][0]["file"]).is_file()
+        ]
+        race_mode = st.session_state["p1_learn_mode_val"]
 
-        details = record["models"][chosen_model]
-        best_episode = next((s["episode"] for s in details["stages"] if s["kind"] == "best"),
-                            details["stages"][0]["episode"])
-        history = learning_history()
-        if not history.empty:
-            history = history[(history["model"] == chosen_model) &
-                              (history["training_seed"] == details["selected_seed"])]
-        st.markdown("### Training progress")
-        if not history.empty:
-            st.caption("Rolling averages over recent practice deliveries. "
-                       "The orange line marks the checkpoint used in the comparison.")
-            marker = alt.Chart(pd.DataFrame({"episodes": [best_episode]})).mark_rule(
-                color="#ea580c", strokeDash=[4, 3]).encode(x="episodes:Q")
-            ch_reward, ch_success = st.columns(2)
-            with ch_reward:
-                reward_plot = alt.Chart(history).mark_line(color="#2563eb").encode(
-                    x=alt.X("episodes:Q", title="Practice deliveries (episodes)"),
-                    y=alt.Y("mean_recent_reward:Q", title="Average reward"))
-                st.altair_chart(reward_plot + marker, width="stretch")
-            with ch_success:
-                success_plot = alt.Chart(history).mark_line(color="#15803d").encode(
-                    x=alt.X("episodes:Q", title="Practice deliveries (episodes)"),
-                    y=alt.Y("recent_success:Q", title="Delivery success", axis=alt.Axis(format="%")))
-                st.altair_chart(success_plot + marker, width="stretch")
-        else:
-            st.info("No recorded training history is available for this model.")
+        h_l, h_r = st.columns([3.5, 1.1])
+        with h_l:
+            section_title(
+                "Watch how RL agents race & learn",
+                "Compare agents live on the same grid, or scrub training checkpoints alongside the learning curve.",
+            )
+        with h_r:
+            st.write("")
+            if st.button("⚙️ Switch mode", width="stretch", key="p1_open_play_dlg"):
+                p1_playback_dialog(model_names)
 
-        measured = validation_progress()
-        if not measured.empty:
-            measured = measured[(measured["model"] == chosen_model) &
-                                (measured["training_seed"] == details["selected_seed"])].sort_values("episode")
-        if len(measured) > 1:
-            with st.expander("Validation score at each saved stage"):
-                st.caption("Each point replays the same validation deliveries. Delivery time counts "
-                           "successful trips only, so read it together with delivery success.")
-                best_line = alt.Chart(pd.DataFrame({"episode": [best_episode]})).mark_rule(
-                    color="#ea580c", strokeDash=[4, 3]).encode(x="episode:Q")
-                metric_specs = (
-                    ("reward", "Average reward", "#2563eb"),
-                    ("delivered", "Delivery success", "#15803d"),
-                    ("delivery_min", "Completed-delivery time (min)", "#7c3aed"),
-                    ("steps", "Average moves", "#d97706"),
+        learn_steps([
+            ("Explore", "Early on, the agent tests different turns to discover where traffic jams slow it down."),
+            ("Get feedback", "Entering a jam loses reward; reaching the customer fast earns +50 points."),
+            ("Improve", "Over thousands of trips, Q-values sharpen and policy arrows flow cleanly around jams."),
+        ])
+
+        if race_mode == "⚔️ Race any 2 agents":
+            left_m = st.session_state["p1_race_left_val"]
+            right_m = st.session_state["p1_race_right_val"]
+            lt = _get_visual_route(left_m, include_brain=True)
+            rt = _get_visual_route(right_m, include_brain=True)
+            if lt and rt:
+                st.iframe(
+                    race_animation_html(
+                        left_m, f"{lt['minutes']:.1f} min · {lt['hotspot_hits']} jams", lt,
+                        right_m, f"{rt['minutes']:.1f} min · {rt['hotspot_hits']} jams", rt,
+                    ),
+                    height=540,
                 )
-                for pair in (metric_specs[:2], metric_specs[2:]):
-                    for col, (field, title, color) in zip(st.columns(2), pair):
-                        with col:
-                            line = alt.Chart(measured).mark_line(point=True, color=color).encode(
-                                x=alt.X("episode:Q", title="Practice deliveries (episodes)"),
-                                y=alt.Y(f"{field}:Q", title=title))
-                            st.altair_chart(line + best_line, width="stretch")
+            curve_model = right_m if right_m in record["models"] else (winner if winner in model_names else model_names[0])
+            expand_curves = False
+        else:
+            chosen_model = st.session_state["p1_slider_model_val"]
+            if chosen_model not in model_names:
+                chosen_model = model_names[0]
+            stages, stage_labels = stage_options(chosen_model)
+            if stages:
+                chosen_label = st.select_slider(
+                    f"{chosen_model} · Training checkpoint", options=stage_labels, value=stage_labels[-1],
+                    key=f"learning_stage_{chosen_model}",
+                )
+                chosen_stage = stages[stage_labels.index(chosen_label)]
+                selected_route = cached_replay(chosen_model, chosen_stage, include_brain=True)
+                st.iframe(animation_html(chosen_model, chosen_stage, selected_route), height=500)
+            curve_model = chosen_model
+            expand_curves = True
 
-        st.markdown("### What was saved")
-        final_stage = next((s for s in details["stages"] if s["kind"] == "final"), None)
-        best_stage = next((s for s in details["stages"] if s["kind"] == "best"), None)
-        if best_stage and final_stage:
-            same_file = best_stage["file"] == final_stage["file"]
-            st.caption(f"Best validated: episode {best_stage['episode']:,}. Final: episode "
-                       f"{final_stage['episode']:,}. "
-                       + ("They are the same saved weights in this run."
-                          if same_file else "They are different saved weights."))
-        with st.expander("About these checkpoints"):
-            validation = details["validation"]
-            st.markdown(
-                f"- **Final validation result for {chosen_model}:** {validation['delivered']:.1%} delivered, "
-                f"{validation['elapsed_min']:.1f} simulated minutes and {validation['steps']:.1f} moves on average.\n"
-                "- The checkpoint used in the comparison is the one with the best validation delivery rate, "
-                "then on-time rate, then reward.\n"
-                "- Training curves come from practice deliveries; validation uses separate trips. More practice "
-                "does not always mean a better route, which is why validation picks the checkpoint.\n"
-                + ("- Only real saved stages can be replayed. "
-                   if has_milestones else
-                   "- This run saved final weights only, so earlier stages cannot be replayed. ")
-                + "SARSA is not offered because this project has no SARSA model or checkpoint.")
-        st.markdown("### More details")
-        st.page_link("pages/3_Data_and_Experiments.py",
-                     label="See tuning, test results and difficult cases", icon="🔬")
+        details = record["models"][curve_model]
+        best_ep = next((s["episode"] for s in details["stages"] if s["kind"] == "best"), details["stages"][0]["episode"])
+        history = cached_learning_history(RESOURCE_VERSIONS)
+        if not history.empty:
+            history = history[(history["model"] == curve_model) & (history["training_seed"] == details["selected_seed"])]
+        if not history.empty:
+            with st.expander(f"📈 Training curves ({curve_model} · orange dashed line = best validation checkpoint)", expanded=expand_curves):
+                marker = alt.Chart(pd.DataFrame({"episodes": [best_ep]})).mark_rule(
+                    color="#ea580c", strokeDash=[4, 3]
+                ).encode(x="episodes:Q")
+                ch1, ch2 = st.columns(2)
+                ch1.altair_chart(
+                    alt.Chart(history).mark_line(color="#2563eb").encode(
+                        x=alt.X("episodes:Q", title="Practice trips"),
+                        y=alt.Y("mean_recent_reward:Q", title="Average episode reward"),
+                    ) + marker,
+                    width="stretch",
+                )
+                ch2.altair_chart(
+                    alt.Chart(history).mark_line(color="#15803d").encode(
+                        x=alt.X("episodes:Q", title="Practice trips"),
+                        y=alt.Y("recent_success:Q", title="Delivery success rate", axis=alt.Axis(format="%")),
+                    ) + marker,
+                    width="stretch",
+                )
+
+    step_nav_footer("p1_step", step_idx, P1_STEPS, next_page=("pages/2_Multi_Order_D3QN.py", "Several deliveries"))
