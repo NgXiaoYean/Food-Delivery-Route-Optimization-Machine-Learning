@@ -58,22 +58,20 @@ def animation_html(model, stage, trace):
         <svg id="grid" viewBox="0 0 400 400" aria-label="Animated delivery route"></svg>
         <div class="toolbar">
           <button id="play" class="primary">▶ Play</button>
-          <button id="step">Step</button>
-          <button id="reset">Reset</button>
-          <button class="speed" data-ms="720">0.5×</button>
-          <button class="speed active" data-ms="360">1×</button>
-          <button class="speed" data-ms="140">2×</button>
+          <button id="step" title="Next move">⏭</button>
+          <button id="reset" title="Reset">↺</button>
+          <button id="speed" class="speed" title="Change playback speed">1×</button>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
           <div class="legend"><span>🟢 Start</span><span>🔵 Customer</span><span>🔴 Jam (2× slow)</span><span>🛵 Rider</span></div>
-          <label class="brain-toggle" id="arrows-wrap"><input type="checkbox" id="show-arrows" checked> 🧠 AI arrows</label>
+          <label class="brain-toggle" id="arrows-wrap"><input type="checkbox" id="show-arrows" checked> 🧠 Agent arrows</label>
         </div>
       </div>
       <div>
         <div class="card">
-          <div class="eyebrow">AI Brain · Live decision</div>
+          <div class="eyebrow">Agent Brain · Live decision</div>
           <div class="title" id="action">Ready to start</div>
-          <div class="why-box" id="why">Press Play or Step to watch how the AI steers around traffic jams.</div>
+          <div class="why-box" id="why">Press Play or Step to watch how the RL agent steers around traffic jams.</div>
           <div id="q-bars"></div>
           <div class="sub" id="reward"></div>
         </div>
@@ -165,10 +163,10 @@ def animation_html(model, stage, trace):
         $('progress').style.width=(100*frame/Math.max(1,trace.moves.length))+'%';
         $('action').textContent=move?('Move '+frame+': '+move.action):'Ready at Restaurant (R)';
         const why=$('why');
-        why.textContent=move?(move.why||move.feedback):'Press Play or Step to watch how the AI navigates to the customer (C).';
+        why.textContent=move?(move.why||move.feedback):'Press Play or Step to watch how the RL agent navigates to the customer (C).';
         why.className='why-box'+(frame===trace.moves.length&&trace.delivered?' done':(move&&move.hit_jam?' jam':''));
         renderQ(move||nextMove);
-        $('reward').textContent=move?('Step reward: '+(move.reward>=0?'+':'')+move.reward):'Each bar shows the AI score for turning Up, Down, Left, or Right.';
+        $('reward').textContent=move?('Step reward: '+(move.reward>=0?'+':'')+move.reward):'Each bar shows the agent Q-value for turning Up, Down, Left, or Right.';
         const doneNow=frame===trace.moves.length;
         $('result').textContent=doneNow?(trace.delivered?'✅ Delivered!':'❌ Did not arrive'):'🛵 Delivering…';
         $('result').className='title '+(doneNow?(trace.delivered?'good':'bad'):'');
@@ -180,14 +178,14 @@ def animation_html(model, stage, trace):
       }
 
       $('show-arrows').onchange=e=>{arrowLayer.style.display=e.target.checked?'':'none'};
-      document.querySelectorAll('button.speed').forEach(btn=>{
-        btn.onclick=()=>{
-          document.querySelectorAll('button.speed').forEach(b=>b.classList.remove('active'));
-          btn.classList.add('active');
-          stepMs=Number(btn.dataset.ms);
-          if(timer){stop();startPlay()}
-        };
-      });
+      const SPEEDS=[{label:'1×',ms:360},{label:'2×',ms:140},{label:'0.5×',ms:720}];
+      let speedIdx=0;
+      $('speed').onclick=()=>{
+        speedIdx=(speedIdx+1)%SPEEDS.length;
+        stepMs=SPEEDS[speedIdx].ms;
+        $('speed').textContent=SPEEDS[speedIdx].label;
+        if(timer){stop();startPlay()}
+      };
       function startPlay(){
         if(frame>=trace.moves.length)frame=0;
         draw();
@@ -236,12 +234,10 @@ def race_animation_html(left_title, left_sub, left_trace, right_title, right_sub
     </style></head><body>
       <div class="top-bar">
         <button id="play" class="primary">▶ Start Race</button>
-        <button id="step">Step</button>
-        <button id="reset">Reset</button>
-        <button class="speed" data-ms="680">0.5×</button>
-        <button class="speed active" data-ms="320">1×</button>
-        <button class="speed" data-ms="120">2×</button>
-        <label class="brain-toggle"><input type="checkbox" id="show-arrows" checked> 🧠 Show AI Brain arrows</label>
+        <button id="step" title="Next move">⏭</button>
+        <button id="reset" title="Reset">↺</button>
+        <button id="speed" class="speed" title="Change speed">1×</button>
+        <label class="brain-toggle"><input type="checkbox" id="show-arrows" checked> 🧠 Agent arrows</label>
       </div>
       <div class="race-grid">
         <div class="lane" id="lane-left">
@@ -345,14 +341,14 @@ def race_animation_html(left_title, left_sub, left_trace, right_title, right_sub
         timer=setInterval(()=>{frame++;draw();if(frame>=maxFrames)stop()},stepMs);
       }
       $('show-arrows').onchange=e=>arrowLayers.forEach(g=>g.style.display=e.target.checked?'':'none');
-      document.querySelectorAll('button.speed').forEach(btn=>{
-        btn.onclick=()=>{
-          document.querySelectorAll('button.speed').forEach(b=>b.classList.remove('active'));
-          btn.classList.add('active');
-          stepMs=Number(btn.dataset.ms);
-          if(timer){stop();startPlay()}
-        };
-      });
+      const SPEEDS=[{label:'1×',ms:360},{label:'2×',ms:140},{label:'0.5×',ms:720}];
+      let speedIdx=0;
+      $('speed').onclick=()=>{
+        speedIdx=(speedIdx+1)%SPEEDS.length;
+        stepMs=SPEEDS[speedIdx].ms;
+        $('speed').textContent=SPEEDS[speedIdx].label;
+        if(timer){stop();startPlay()}
+      };
       $('step').onclick=()=>{stop();if(frame<maxFrames){frame++;draw()}};
       $('reset').onclick=()=>{stop();frame=0;draw()};
       $('play').onclick=()=>{if(timer){stop();return}startPlay()};

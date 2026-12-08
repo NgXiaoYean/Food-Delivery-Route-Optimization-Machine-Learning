@@ -248,18 +248,23 @@ def replay(policy, orders, scenario, include_brain: bool = False):
         "hotspot_hits": hot_hits,
         "efficiency_pct": round(100 * minimum / max(1, info["steps"]), 1) if delivered else 0.0,
     }
-    if include_brain:
+    if include_brain and policy is not random_baseline_policy:
         result["policy_field"] = compute_policy_field(policy, orders, scenario)
     return result
 
 
 def shortest_distance_policy(env):
-    """Manhattan minimum-step route; congestion does not block cells."""
+    """Greedy straight-line route: row first then column, ignoring traffic jams."""
     r, c = env.pos
     dr, dc = env.dest
     if r != dr:
         return 1 if dr > r else 0
     return 3 if dc > c else 2
+
+
+def random_baseline_policy(env):
+    """Random sanity-check baseline using the environment's seeded RNG."""
+    return int(env.rng.integers(4))
 
 
 def fastest_time_policy(env):
