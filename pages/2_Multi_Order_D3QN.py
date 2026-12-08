@@ -50,12 +50,12 @@ METHODS = {
     "Double DQN": ("Double DQN", "#7c3aed", "Double-checks its own turn estimates before moving."),
     "DQN": ("DQN", "#2563eb", "Standard neural network trained for multi-stop deliveries."),
     "Greedy (nearest first)": ("Greedy (Nearest-first)", "#64748b", "Simple rule: drive straight to the closest customer, ignoring traffic."),
-    "Planner (oracle)": ("Dijkstra (Oracle)", "#334155", "Best-case reference that sees the entire traffic map in advance."),
+    "Planner (oracle)": ("Dijkstra (Oracle)", "#334155", "Cheapest drop-off order and path under the simulator's cost rules — sees the entire traffic map in advance."),
     "Random": ("Random", "#a855f7", "Moves randomly every step — used as a sanity-check floor."),
 }
-PART_A_MODELS = ("DQN", "Double DQN", "Dueling DQN", "D3QN")
+PART_A_MODELS = ("DQN", "Double DQN", "D3QN", "Dueling DQN")  # fixed display order
 REFERENCE_METHODS = ("Greedy (nearest first)", "Planner (oracle)", "Random")
-CHECKPOINT_NAMES = dict(zip(PART_A_MODELS, ("dqn", "double_dqn", "dueling_dqn", "d3qn")))
+CHECKPOINT_NAMES = {"DQN": "dqn", "Double DQN": "double_dqn", "D3QN": "d3qn", "Dueling DQN": "dueling_dqn"}
 SCENARIO_LABELS = {
     "Normal trip": "Normal trip",
     "New order mid-trip": "A new order arrives mid-trip",
@@ -331,9 +331,11 @@ order_labels = [
     for i, row in enumerate(test_orders.itertuples(index=False))
 ]
 
-ai_choices = [name for name in ("D3QN ensemble", "D3QN", "Dueling DQN", "Double DQN", "DQN") if name in policy_specs]
+ai_choices = [name for name in PART_A_MODELS + ("D3QN ensemble",) if name in policy_specs]
 if not ai_choices:
     ai_choices = list(REFERENCE_METHODS)
+# The ensemble stays the default agent even though it is listed last.
+default_ai = "D3QN ensemble" if "D3QN ensemble" in ai_choices else ai_choices[0]
 
 P2_STEPS = ("Try a Route", "Compare Agents", "Ensemble & Learning")
 # One fixed display order for the agent picker and the grid cards (this page has no Q-Learning;
@@ -354,7 +356,7 @@ st.session_state.setdefault("p2_step", 0)
 st.session_state.setdefault("p2_scen_short", "Normal trip")
 st.session_state.setdefault("p2_active_scen", "Normal trip")
 st.session_state.setdefault("p2_n_customers", 2)
-st.session_state.setdefault("p2_primary_val", ai_choices[0])
+st.session_state.setdefault("p2_primary_val", default_ai)
 st.session_state.setdefault("p2_view_val", "🗺️ Street map")
 st.session_state.setdefault("p2_active_seed", 7)
 st.session_state.setdefault("p2_active_setup", {"mode": "dataset", "order_indices": [7, 8], "pickup": {"restaurants": []}})
@@ -367,7 +369,7 @@ st.session_state.setdefault("p2_ov_all_val", False)
 st.session_state.setdefault("p2_ov_orc_val", False)
 st.session_state.setdefault("p2_bench_val", BENCHMARK_VIEWS[0])
 st.session_state.setdefault("p2_visual_models", list(COMPARE_POOL))
-st.session_state.setdefault("p2_watch_model_val", ai_choices[0])
+st.session_state.setdefault("p2_watch_model_val", default_ai)
 
 
 def cached_rollout(name, seed, setup, scenario):
@@ -403,7 +405,6 @@ def p2_trip_dialog():
     is_dyn = scen_name == "A new order arrives mid-trip"
     cust_opts = [1, 2] if is_dyn else [1, 2, 3]
     cur_c = min(int(st.session_state["p2_n_customers"]), max(cust_opts))
-    n_cust = int(c2.selectbox("Customers", cust_opts, index=cust_opts.index(cur_c)))
 
     c3, c4 = st.columns(2)
     cur_m = st.session_state["p2_primary_val"]
@@ -429,6 +430,15 @@ def p2_trip_dialog():
         label_visibility="collapsed",
     )
     ui_new = {"source": source}
+
+    # The Customers box sits beside "Trip situation" (column c2) but depends on the source:
+    # a ready-made test trip takes its customer count from the dataset, so the box is hidden there.
+    if source == "Ready-made test trip":
+        n_cust = cur_c  # unused for this source; keeps the last choice for the other sources
+        c2.selectbox("Customers", ["Set by the test trip"], disabled=True,
+                     help="Ready-made test trips use the order's own number of customers (1–3).")
+    else:
+        n_cust = int(c2.selectbox("Customers", cust_opts, index=cust_opts.index(cur_c)))
 
     def _pick(opts, value, fallback=0):
         return opts.index(value) if value in opts else min(fallback, len(opts) - 1)
@@ -586,6 +596,24 @@ if step_idx == 0:
     compare_all = bool(st.session_state["p2_ov_all_val"])
     include_oracle = bool(st.session_state["p2_ov_orc_val"])
 
+    chosen = list(dict.fromkeys(
+        [primary]
+        + ([name for name in PART_A_MODELS if name in policy_specs] if compare_all else [])
+        + (["Greedy (nearest first)"] if primary != "Greedy (nearest first)" else [])
+        + (["Planner (oracle)"] if include_oracle else [])
+    ))
+
+    run_error = None
+    try:
+        runs = {name: cached_rollout(name, seed, setup, scen_name) for name in chosen}
+    except ValueError as exc:
+        run_error, runs = exc, {}
+
+    # Count the customers actually on the trip (a ready-made test trip picks 1-3 from the data),
+    # not the dialog's dropdown. Customers who appear mid-trip are not counted here.
+    if runs:
+        n_customers = int(runs[primary]["n_initial"])
+
     bar_l, bar_r = st.columns([3.5, 1.1], gap="small")
     with bar_l:
         st.markdown(
@@ -603,18 +631,8 @@ if step_idx == 0:
                 del st.session_state[k]
             p2_trip_dialog()
 
-    chosen = list(dict.fromkeys(
-        [primary]
-        + ([name for name in PART_A_MODELS if name in policy_specs] if compare_all else [])
-        + (["Greedy (nearest first)"] if primary != "Greedy (nearest first)" else [])
-        + (["Planner (oracle)"] if include_oracle else [])
-    ))
-
-    try:
-        runs = {name: cached_rollout(name, seed, setup, scen_name) for name in chosen}
-    except ValueError as exc:
-        st.error(str(exc))
-        runs = {}
+    if run_error is not None:
+        st.error(str(run_error))
 
     if runs:
         ref = runs[primary]
@@ -626,15 +644,12 @@ if step_idx == 0:
         on_time = sum(t <= ref["deadlines"][i] for i, t in delivered_at.items())
         saved_min = round(greedy_ref["info"].get("elapsed_min", 0.0) - elapsed, 1)
 
-        if delivered == total_orders and saved_min > 0:
+        if delivered == total_orders:
+            # Always state the on-time count, so a fast but partly late trip is not shown as a clean win.
+            faster = f" — **{saved_min:.1f} min faster** than Greedy (Nearest-first)" if saved_min > 0 else ""
             st.success(
-                f"**{label(primary)}** delivered all **{delivered}/{total_orders}** orders in **{elapsed:.1f} min** — "
-                f"**{saved_min:.1f} min faster** than Greedy (Nearest-first)."
-            )
-        elif delivered == total_orders:
-            st.info(
                 f"**{label(primary)}** delivered all **{delivered}/{total_orders}** orders in **{elapsed:.1f} min** "
-                f"({on_time}/{total_orders} on time)."
+                f"({on_time}/{total_orders} on time){faster}."
             )
         else:
             st.warning(f"**{label(primary)}** delivered **{delivered}/{total_orders}** before the move limit.")
@@ -940,7 +955,7 @@ elif step_idx == 1:
     st.divider()
     section_title(
         "Visual grid comparison on your Step 1 trip",
-        "RL agents beside Dijkstra (Oracle), Greedy (Nearest-first), and Random.",
+        "RL agents beside Dijkstra (Oracle, the lowest-cost drop-off order and path), Greedy (Nearest-first), and Random.",
     )
     picked_multi = in_display_order(st.session_state["p2_visual_models"])
     if picked_multi:
@@ -1007,7 +1022,7 @@ else:
     active_scen = st.session_state["p2_active_scen"]
     active_seed = int(st.session_state["p2_active_seed"])
     active_setup = st.session_state["p2_active_setup"]
-    replay_models = [name for name in ("D3QN ensemble",) + PART_A_MODELS if name in policy_specs]
+    replay_models = [name for name in PART_A_MODELS + ("D3QN ensemble",) if name in policy_specs]
 
     h_l, h_r = st.columns([3.5, 1.1])
     with h_l:

@@ -28,7 +28,7 @@ from compare.learning_view import (
 )
 from compare.route_animation import animation_html, race_animation_html
 from env import DeliveryEnv, TRAFFIC_MAP, WEATHER_MAP, haversine_km
-from evaluate import greedy_policy, planner_policy
+from evaluate import greedy_policy
 from shared import split_orders, split_orders_single_3way
 from ui_cache import app_versions, fetch_osrm_road_cached, read_csv, route_result
 from ui_shared import (
@@ -59,23 +59,25 @@ RESOURCE_VERSIONS = app_versions(
 )
 
 CUSTOM_TARGET_MIN = 45.0
-PART_A_ORDER = ("Q-Learning", "DQN", "Double DQN", "Dueling DQN", "D3QN")
+PART_A_ORDER = ("Q-Learning", "DQN", "Double DQN", "D3QN", "Dueling DQN")  # fixed display order
 SINGLE_TUNE_MODELS = ("Dueling DQN", "D3QN")
 SINGLE_TUNE_MAPS = {
     "seen_map_0": "Familiar traffic map",
     "unseen_map_202": "Unfamiliar traffic map",
 }
 SCENARIO_PRESETS = {
-    "🔥 Rush Hour Storm (Order #17 · 12 moves)": 17,
-    "🌫️ Cross-Town Jam (Order #340 · 16 moves)": 340,
-    "☀️ Long City Trip (Order #330 · 17 moves)": 330,
+    # "Test trip #N" is the seed of one of the 500 held-out test trips (not the dataset's order ID,
+    # which the Trip details panel shows).
+    "🔥 Rush Hour Storm (Test trip #17 · 12 moves)": 17,
+    "🌫️ Cross-Town Jam (Test trip #340 · 16 moves)": 340,
+    "☀️ Long City Trip (Test trip #330 · 17 moves)": 330,
     "🎛️ Browse 500 orders / Custom…": None,
 }
 
 CITY_PREFIX_MAP = {
     "MUM": "Mumbai", "BANG": "Bangalore", "PUNE": "Pune", "HYD": "Hyderabad",
-    "KOL": "Kolkata", "CHEN": "Chennai", "JAI": "Jaipur", "COIMB": "Coimbatore",
-    "IND": "Indore", "KOC": "Kochi", "LUDH": "Ludhiana", "DEH": "Dehradun",
+    "KOL": "Kolkata", "CHEN": "Chennai", "JAP": "Jaipur", "COIMB": "Coimbatore",
+    "INDO": "Indore", "KOC": "Kochi", "LUDH": "Ludhiana", "DEH": "Dehradun",
     "MYS": "Mysore", "AGR": "Agra", "ALH": "Allahabad", "AURG": "Aurangabad",
     "BHP": "Bhopal", "GOA": "Goa", "KNPR": "Kanpur", "KNP": "Kanpur",
     "RANCHI": "Ranchi", "SUR": "Surat", "VAD": "Vadodara",
@@ -104,7 +106,7 @@ MODEL_INFO = {
     "DQN": ("DQN", "Standard neural network that learns turns from nearby traffic."),
     "Q-Learning": ("Q-Learning", "Simple memory table — fast, but struggles on unfamiliar traffic maps."),
     "Direct Route (Baseline)": ("Greedy (Straight)", "Walks straight row-first then column-first, ignoring traffic jams."),
-    "Fastest-Time Planner": ("Dijkstra (Oracle)", "Best-case reference that sees the entire traffic map ahead of time."),
+    "Fastest-Time Planner": ("Dijkstra (Oracle)", "Fastest possible route in minutes — sees the entire traffic map ahead of time."),
 }
 
 
@@ -211,7 +213,8 @@ def load_system_resources(versions):
 @st.cache_resource(show_spinner=False, max_entries=16)
 def _load_single_policy(name: str, kind: str, target: str, versions):
     if kind == "builtin":
-        return greedy_policy if target == "greedy" else planner_policy
+        # Same fastest-time Dijkstra as the "Dijkstra (Oracle)" grid card, so the label means one thing.
+        return greedy_policy if target == "greedy" else fastest_time_policy
     if kind == "demo":
         return load_policy(name, {"file": target})
     if kind == "legacy_d3qn":
@@ -600,9 +603,18 @@ same_run = bool(record) and (
 comparison = part_a_summary.get("comparison", []) if same_run else []
 winner = part_a_summary.get("validation_winner") if same_run else None
 by_model = {row["model"]: row for row in comparison}
+# Neural agents whose test on-time rates sit within this many points are treated as tied
+# (no single "winner" is highlighted then).
+TIE_POINTS = 2.0
+_neural_on_time = [by_model[n]["on_time_pct"] for n in PART_A_ORDER if n != "Q-Learning" and n in by_model]
+neural_tied = len(_neural_on_time) > 1 and max(_neural_on_time) - min(_neural_on_time) <= TIE_POINTS
+# Best neural agent on the test on-time rate: the Bottom-line headline and the orange bar both use it.
+test_leader = max(
+    (n for n in PART_A_ORDER if n != "Q-Learning" and n in by_model),
+    key=lambda n: by_model[n]["on_time_pct"], default=None,
+)
 
-learned_order = ("Dueling DQN", "D3QN", "Double DQN", "DQN", "Q-Learning")
-policy_names = [name for name in learned_order if name in policy_specs] or ["Fastest-Time Planner"]
+policy_names = [name for name in PART_A_ORDER if name in policy_specs] or ["Fastest-Time Planner"]
 default_model = winner if winner in policy_names else policy_names[0]
 
 P1_STEPS = ("Try a Route", "Compare Agents", "How Agents Work")
@@ -614,6 +626,13 @@ P1_BENCH_VIEWS = (
 st.session_state.setdefault("p1_step", 0)
 st.session_state.setdefault("p1_preset_name", list(SCENARIO_PRESETS)[0])
 st.session_state.setdefault("p1_selected_seed", 17)
+if st.session_state["p1_preset_name"] not in SCENARIO_PRESETS:
+    # A session saved under an older preset label: re-attach it to the preset with the same seed.
+    _seed = st.session_state["p1_selected_seed"]
+    st.session_state["p1_preset_name"] = next(
+        (k for k, v in SCENARIO_PRESETS.items() if v == _seed and not st.session_state.get("p1_custom_cfg", {}).get("use_custom")),
+        list(SCENARIO_PRESETS)[-1],
+    )
 st.session_state.setdefault("p1_custom_cfg", {"use_custom": False, "hotspot_frac": 0.15})
 st.session_state.setdefault("p1_primary_model", default_model)
 st.session_state.setdefault("p1_view_mode", "🗺️ Street map")
@@ -954,21 +973,36 @@ if step_idx == 0:
     zones_avoided = max(0, baseline_sim["hotspot_hits"] - primary_sim["hotspot_hits"])
     target_min = primary_sim["target_min"]
 
-    if not primary_sim["delivered"]:
-        st.warning(f"**{model_label(primary_model)}** ran out of moves before reaching the customer. Try **Dueling DQN** or **D3QN**.")
-    elif time_saved > 0:
-        st.success(
-            f"**{model_label(primary_model)}** arrived in **{primary_sim['minutes']:.1f} min** — "
-            f"**{time_saved:.1f} min faster** than Greedy baseline ({zones_avoided} jam{'s' if zones_avoided != 1 else ''} avoided)."
-        )
-    elif primary_sim["on_time"]:
-        st.success(f"**{model_label(primary_model)}** arrived on time in **{primary_sim['minutes']:.1f} min**.")
+    # Green whenever the customer was reached (late arrivals say so in the text); amber only if it timed out.
+    agent_md = f"**{model_label(primary_model)}**"
+    faster_md = (
+        f"**{time_saved:.1f} min faster** than Greedy baseline "
+        f"({zones_avoided} jam{'s' if zones_avoided != 1 else ''} avoided)"
+    )
+    # Suggest the other neural agents (never the one already chosen, never tabular Q-Learning).
+    other_agents = [model_label(n) for n in policy_names if n not in (primary_model, "Q-Learning")]
+    if len(other_agents) > 1:
+        try_hint = "Try " + ", ".join(f"**{n}**" for n in other_agents[:-1]) + f" or **{other_agents[-1]}**."
+    elif other_agents:
+        try_hint = f"Try **{other_agents[0]}**."
     else:
-        st.warning(f"**{model_label(primary_model)}** arrived in **{primary_sim['minutes']:.1f} min** (target ≤ {target_min:.0f} min).")
+        try_hint = "Try another agent."
+    if not primary_sim["delivered"]:
+        st.warning(f"{agent_md} ran out of moves before reaching the customer. {try_hint}")
+    elif primary_sim["on_time"]:
+        extra = f" — {faster_md}." if time_saved > 0 else "."
+        st.success(f"{agent_md} arrived on time in **{primary_sim['minutes']:.1f} min**{extra}")
+    else:
+        late_by = primary_sim["minutes"] - target_min
+        extra = f" It was still {faster_md}." if time_saved > 0 else ""
+        st.success(
+            f"{agent_md} arrived in **{primary_sim['minutes']:.1f} min** — **{late_by:.1f} min late** "
+            f"(target ≤ {target_min:.0f} min).{extra}"
+        )
 
     if not primary_sim["delivered"]:
         kpi_time = html_kpi("⏱️", "Delivery time", "Not reached", f"Stopped after {primary_sim['steps']} moves", "bad")
-        kpi_saved = html_kpi("⚡", "vs. Greedy baseline", "Did not arrive", "Try Dueling DQN or D3QN", "bad")
+        kpi_saved = html_kpi("⚡", "vs. Greedy baseline", "Did not arrive", "Try another agent in ⚙️ Change trip", "bad")
     else:
         kpi_time = html_kpi(
             "⏱️", "Delivery time", f"{primary_sim['minutes']:.1f} min",
@@ -1077,14 +1111,31 @@ elif step_idx == 1:
             p1_compare_dialog()
 
     if record and all(name in by_model for name in PART_A_ORDER) and winner:
-        dueling_test, d3qn_test = by_model["Dueling DQN"], by_model["D3QN"]
+        # Built from the saved Part A numbers so the wording stays true if the models are retrained.
+        neural = [n for n in PART_A_ORDER if n != "Q-Learning"]
+        by_on_time = sorted(neural, key=lambda n: by_model[n]["on_time_pct"], reverse=True)
+        top, bottom = by_model[by_on_time[0]]["on_time_pct"], by_model[by_on_time[-1]]["on_time_pct"]
+        spread = top - bottom
+        min_delivered = min(by_model[n]["delivered_pct"] for n in neural)
+        ql_delivered = by_model["Q-Learning"]["delivered_pct"]
+        delivered_txt = "~100%" if min_delivered >= 99.5 else f"at least {min_delivered:.1f}%"
+        if spread <= TIE_POINTS:
+            headline = "The four neural RL agents are effectively tied on single-order delivery"
+            detail = (
+                f"Their on-time rates sit within {spread:.1f} points of each other ({bottom:.1f}–{top:.1f}%), "
+                f"so no single neural agent clearly wins. {winner} was picked as the default because it scored best on validation."
+            )
+        else:
+            headline = f"{by_on_time[0]} leads on single-order delivery"
+            detail = (
+                f"{by_on_time[0]} was on time for {top:.1f}% of orders, ahead of "
+                + ", ".join(f"{n} ({by_model[n]['on_time_pct']:.1f}%)" for n in by_on_time[1:]) + "."
+            )
         answer_card(
             "Bottom line",
-            f"{winner} & D3QN lead on single-order delivery",
-            f"All four neural RL agents delivered ~100% of orders on unseen traffic maps, far ahead of "
-            f"tabular Q-Learning ({by_model['Q-Learning']['delivered_pct']:.1f}%). "
-            f"Dueling DQN ({dueling_test['on_time_pct']:.1f}% on time) and D3QN ({d3qn_test['on_time_pct']:.1f}%) "
-            "were closely matched.",
+            headline,
+            f"All four neural RL agents delivered {delivered_txt} of orders on unseen traffic maps, compared with "
+            f"{ql_delivered:.1f}% for tabular Q-Learning. {detail}",
         )
 
     bench_view = st.session_state["p1_bench_view"]
@@ -1157,11 +1208,10 @@ elif step_idx == 1:
                             axis=alt.Axis(values=list(range(0, 101, 20)))),
                     tooltip=["Agent", alt.Tooltip(f"{field}:Q", format=".1f")],
                 )
+                # Tied -> all four neural agents share the accent; otherwise only the leader named in the headline.
+                highlight = (alt.datum.Agent != "Q-Learning") if neural_tied else (alt.datum.Agent == (test_leader or ""))
                 bars = base.mark_bar(cornerRadiusEnd=4, size=18).encode(
-                    color=alt.condition(
-                        alt.datum.Agent == (winner or ""),
-                        alt.value("#EA580C"), alt.value("#CBD5E1"),
-                    )
+                    color=alt.condition(highlight, alt.value("#EA580C"), alt.value("#CBD5E1"))
                 )
                 labels = base.mark_text(align="left", dx=4, fontSize=11, color="#374151").encode(
                     text=alt.Text(f"{field}:Q", format=".1f")
@@ -1179,7 +1229,7 @@ elif step_idx == 1:
     st.divider()
     section_title(
         "Visual grid comparison on your Step 1 trip",
-        "RL agents beside Dijkstra (Oracle), Greedy (Straight), and Random.",
+        "RL agents beside Dijkstra (Oracle, the fastest route in minutes), Greedy (Straight), and Random.",
     )
     picked_models = in_display_order(st.session_state["p1_visual_models"])
     routes = {}
@@ -1192,13 +1242,18 @@ elif step_idx == 1:
             pass
 
     if routes:
+        ref_names = ("Greedy (Straight)", "Dijkstra (Oracle)", "Random")
+        # Mark the RL agent(s) that were fastest on THIS trip; ties all get the mark.
+        rl_times = [r["minutes"] for n, r in routes.items() if n not in ref_names and r["delivered"]]
+        best_rl_min = min(rl_times) if rl_times else None
         cols_per_row = min(4, len(routes))
         cards = st.columns(cols_per_row, gap="small")
         for idx, (m_name, route) in enumerate(routes.items()):
-            is_win = m_name == winner
-            is_ref = m_name in ("Greedy (Straight)", "Dijkstra (Oracle)", "Random")
+            is_ref = m_name in ref_names
+            is_win = (not is_ref and route["delivered"] and best_rl_min is not None
+                      and abs(route["minutes"] - best_rl_min) < 0.05)
             border_col = "#16a34a" if is_win else ("#94a3b8" if is_ref else "#e2e8f0")
-            tag = " · 🏆" if is_win else (" · ref" if is_ref else "")
+            tag = " · ⚡ fastest" if is_win else (" · ref" if is_ref else "")
             status = "✅ Delivered" if route["delivered"] else "❌ Timed out"
             with cards[idx % cols_per_row]:
                 st.markdown(

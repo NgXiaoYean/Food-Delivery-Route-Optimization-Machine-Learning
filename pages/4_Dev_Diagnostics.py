@@ -32,7 +32,25 @@ from ui_shared import apply_theme, html_kpi, page_hero, section_title, sidebar_h
 
 DATA_PATH = BASE_DIR / "data" / "dataset_clean.csv"
 MULTI_RESULT_DIR = BASE_DIR / "d3qn" / "result_multi"
-SINGLE_RL_MODELS = ("Dueling DQN", "D3QN", "Double DQN", "DQN", "Q-Learning")
+SINGLE_RL_MODELS = ("Q-Learning", "DQN", "Double DQN", "D3QN", "Dueling DQN")  # same order as the demo pages
+MULTI_RL_MODELS = ("DQN", "Double DQN", "D3QN", "Dueling DQN")
+
+
+def sorted_like(names, options):
+    """Return the chosen names in the order they appear in `options`."""
+    chosen = set(names)
+    return [n for n in options if n in chosen]
+
+
+def ordered_multiselect(label, options, defaults, key):
+    """Multiselect whose chips always follow the `options` order (Streamlit appends new picks at the end)."""
+    if key not in st.session_state:
+        st.session_state[key] = sorted_like(defaults, options)
+
+    def _keep_order():
+        st.session_state[key] = sorted_like(st.session_state[key], options)
+
+    return st.multiselect(label, options=options, key=key, on_change=_keep_order)
 CHECKPOINT_MAP = {
     "DQN": "dqn", "Double DQN": "double_dqn", "Dueling DQN": "dueling_dqn", "D3QN": "d3qn"
 }
@@ -67,14 +85,12 @@ def load_audit_resources():
     single_specs["Greedy (Straight)"] = ("builtin", "greedy")
     single_specs["Random"] = ("builtin", "random")
 
+    # Insertion order = picker order: single agents, then the ensemble, then the baselines.
     multi_specs = {}
-    paths = sorted(MULTI_RESULT_DIR.glob("d3qn_multi_seed*.pt"))
-    if len(paths) >= 2:
-        multi_specs["D3QN Ensemble"] = ("ensemble", tuple(str(p) for p in paths))
     runs_csv = MULTI_RESULT_DIR / "ladder_default_runs.csv"
     if runs_csv.exists():
         rdf = read_csv(runs_csv)
-        for name in ("D3QN", "Dueling DQN", "Double DQN", "DQN"):
+        for name in MULTI_RL_MODELS:
             slug = CHECKPOINT_MAP[name]
             sub = rdf[rdf["variant"] == name].copy()
             sub["path"] = sub["seed"].map(lambda s: MULTI_RESULT_DIR / f"ladder_default_{slug}_seed{int(s)}.pt")
@@ -85,6 +101,9 @@ def load_audit_resources():
                     ascending=[False, False, False],
                 ).iloc[0]
                 multi_specs[name] = ("single_pt", str(best["path"]))
+    paths = sorted(MULTI_RESULT_DIR.glob("d3qn_multi_seed*.pt"))
+    if len(paths) >= 2:
+        multi_specs["D3QN Ensemble"] = ("ensemble", tuple(str(p) for p in paths))
     multi_specs["Greedy (Nearest-first)"] = ("builtin", "greedy")
     multi_specs["Random"] = ("builtin", "random")
 
@@ -317,10 +336,10 @@ with tab_stress:
         )
     n_trips = int(c3.selectbox("Trips", [50, 100, 200], index=0, key="audit_ntrips"))
 
-    picked_models = st.multiselect(
+    picked_models = ordered_multiselect(
         "Models to compare head-to-head (all scored on identical trips vs. Dijkstra Oracle)",
-        options=avail_models,
-        default=default_models or avail_models[:3],
+        avail_models,
+        default_models or avail_models[:3],
         key=f"audit_pick_{mode}",
     )
 
@@ -545,12 +564,13 @@ with tab_milestones:
     cat = res["catalog"]
     ms_avail = [m for m in SINGLE_RL_MODELS if m in cat.get("models", {})]
     c_m1, c_m2 = st.columns([1.8, 1.2], gap="medium")
-    ms_models = c_m1.multiselect(
-        "Saved models to compare",
-        ms_avail,
-        default=[m for m in ("Dueling DQN", "Q-Learning") if m in ms_avail] or ms_avail[:1],
-        key="audit_ms_models",
-    )
+    with c_m1:
+        ms_models = ordered_multiselect(
+            "Saved models to compare",
+            ms_avail,
+            [m for m in ("Dueling DQN", "Q-Learning") if m in ms_avail] or ms_avail[:1],
+            key="audit_ms_models",
+        )
     ms_cond = c_m2.selectbox("Map", ["Unseen map (seed 202)", "Seen map (seed 0)"], key="audit_ms_cond")
 
     if not ms_models:
