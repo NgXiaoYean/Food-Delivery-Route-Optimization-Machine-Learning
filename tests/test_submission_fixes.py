@@ -1,5 +1,4 @@
 """Regression checks for experiment provenance and fair held-out comparisons."""
-import json
 from pathlib import Path
 
 import numpy as np

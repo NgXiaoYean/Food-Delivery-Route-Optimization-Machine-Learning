@@ -7,7 +7,6 @@ all-model visual comparison with popover filter, and Live Race + AI Brain playba
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
-import urllib.request
 
 import altair as alt
 import folium
@@ -24,7 +23,6 @@ from compare.learning_view import (
     random_baseline_policy,
     replay,
     shortest_distance_policy,
-    validation_progress,
 )
 from compare.route_animation import animation_html, race_animation_html
 from env import DeliveryEnv, TRAFFIC_MAP, WEATHER_MAP, haversine_km
@@ -116,14 +114,6 @@ def model_label(name: str) -> str:
 
 st.set_page_config(page_title="Delivery Route RL · One delivery", page_icon="🛵", layout="wide")
 apply_theme()
-
-
-def style_status(val: str) -> str:
-    if val == "On time":
-        return "color: #15803D; background-color: #DCFCE7; font-weight: 600;"
-    if val in ("Late", "Not reached"):
-        return "color: #B91C1C; background-color: #FEE2E2; font-weight: 600;"
-    return "color: #334155;"
 
 
 def load_orders_with_metadata(csv_path: Path) -> pd.DataFrame:
@@ -340,11 +330,6 @@ def extract_route_waypoints(path, to_latlon, rest_lat, rest_lon, cust_lat, cust_
 
 def _fetch_osrm_http(waypoints_tuple):
     return fetch_osrm_road_cached(waypoints_tuple, timeout=8.0)
-
-
-@st.cache_data(show_spinner=False, ttl=3600)
-def fetch_osrm_road_geometry(waypoints_tuple):
-    return _fetch_osrm_http(waypoints_tuple)
 
 
 @st.cache_data(show_spinner=False, ttl=3600)
