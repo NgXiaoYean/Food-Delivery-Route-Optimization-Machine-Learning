@@ -42,6 +42,7 @@ data/zomato_dataset.csv
 !q_learning/result/*.png
 !result/*.csv
 !result/*.png
+!result/report_figures/*.png
 !result/error_analysis/*.csv
 !result/error_analysis/*.png
 !exploration/zomato_exploration/*.csv
