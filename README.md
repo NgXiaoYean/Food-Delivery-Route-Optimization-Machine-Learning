@@ -8,31 +8,37 @@ The raw Kaggle CSV is not redistributed here; download it as `data/zomato_datase
 
 ## 🎬 Demo Video
 
-> [▶ Watch Walkthrough Video `https://github.com/user-attachments/assets/4f7153dd-33f9-4c8d-892e-1278d41dd3f9`]
+> [▶ Watch Walkthrough Demo Video](https://github.com/user-attachments/assets/4f7153dd-33f9-4c8d-892e-1278d41dd3f9)
 
 ---
 
-## 🚀 Quick Start & How to Use
+## 🚀 How to Run & Use
 
+### 1. Run Locally
 ```bash
-# 1. Install dependencies (Python 3.12 / 3.13)
+# 1. Open a terminal in the project folder
+cd Food-Delivery-Route-Optimization-Machine-Learning
+
+# 2. Install required libraries (Python 3.12 / 3.13)
 python -m pip install -r requirements.txt
 
-# 2. Launch the 4-page Streamlit prototype (uses saved checkpoints, no retraining needed)
+# 3. Start the interactive dashboard (uses saved models — no retraining needed)
 streamlit run app.py
 ```
+Then open **`http://localhost:8501`** in your browser (Streamlit usually opens it automatically).
 
-### Dashboard Pages
-1. **🛵 Page 1 — One delivery (`app.py`)**
-   - **Try a Route:** Pick a dataset order or custom scenario, view routes on the street map, and play step-by-step grid animations with AI policy arrows and live Q-value bars.
-   - **Compare Agents:** Compare all five Part A algorithms (`Q-Learning`, `DQN`, `Double DQN`, `Dueling DQN`, `D3QN`) and Part B equally tuned models (`Dueling DQN` vs. `D3QN`).
-   - **How Agents Work:** Drag the training-stage slider (`Before training` → `Fully trained`) or watch a synchronized side-by-side race from saved checkpoints.
-2. **📦 Page 2 — Several deliveries (`pages/2_Multi_Order_D3QN.py`)**
-   - **Try a Route / Compare Agents / Ensemble & Learning:** Simulate **1–3 customer trips** across *Normal*, *New order mid-trip*, and *Unfamiliar traffic map* scenarios using the **D3QN Voting Team** (5-model tuned D3QN ensemble), Part A models, and baselines, with animated playback and optional restaurant-pickup preview.
-3. **🔬 Page 3 — Data & experiments (`pages/3_Data_and_Experiments.py`)**
-   - Saved benchmark tables, cleaning audit log, missing-data study, and EDA plots.
-4. **🧪 Page 4 — Diagnostics (`pages/4_Dev_Diagnostics.py`)**
-   - Batch stress audits (e.g., *Extreme Jam + Storm + 30% hotspots*), milestone sanity checks (`0 → Final`), and a live mini-training check.
+### 2. Using the 4-Page Dashboard
+Use the **left sidebar** to switch between the 4 pages:
+1. **🛵 One delivery (`app.py`)**
+   - **Try a Route:** Pick a preset or dataset order (or build a custom trip), inspect the street map, and click **▶ Play** on the grid player to watch live moves, AI policy arrows, and 4-action Q-value bars.
+   - **Compare Agents:** Compare all 5 Part A models (`Q-Learning`, `DQN`, `Double DQN`, `Dueling DQN`, `D3QN`) and Part B equally tuned models (`Dueling DQN` vs. `D3QN`).
+   - **How Agents Work:** Drag the training-stage slider (`Before training` → `Fully trained`) or run a side-by-side race from saved training snapshots.
+2. **📦 Several deliveries (`pages/2_Multi_Order_D3QN.py`)**
+   - **Try a Route / Compare Agents / Ensemble & Learning:** Choose 1–3 customers and a scenario (*Normal*, *New order mid-trip*, or *Unfamiliar traffic map*) to test the **D3QN Voting Team** (5-model ensemble) with animated multi-stop playback and optional restaurant-pickup preview.
+3. **🔬 Data & experiments (`pages/3_Data_and_Experiments.py`)**
+   - View saved cleaning logs, missing-data study, EDA charts, and all Part A / Part B benchmark tables.
+4. **🧪 Diagnostics (`pages/4_Dev_Diagnostics.py`)**
+   - Run stress audits (e.g., *Extreme Jam + Storm + 30% hotspots*), milestone checks (`0 → Final`), and a quick live mini-training check.
 
 ---
 
@@ -78,27 +84,10 @@ We evaluate **five value-based RL algorithms** (`Tabular Q-Learning`, `DQN`, `Do
 
 ---
 
-## ⚙️ Reproducing Experiments & Tests
+## ⚙️ Tests & Reproducing Results
 
 ```bash
-# Run automated verification tests
-python -m pytest tests/ -q
-
-# Data prep & EDA (requires Kaggle raw CSV at data/zomato_dataset.csv)
-python clean_data.py
-python data_checks.py
-python eda.py
-python missing_data_study.py
-
-# Part A (untuned comparisons & shortlisting)
-python run_part_a.py --report-only   # print saved tables (no retraining)
-python run_part_a.py                 # full 5-seed Part A
-
-# Part B (equal tuning, 5-seed ensembles, ablation, robustness & scalability)
-python run_part_b.py --report-only   # print saved tables (no retraining)
-python run_part_b.py                 # full Part B suite
-python d3qn/retrain_study_multi.py --study grid        # 6x6 to 15x15 scalability
-python d3qn/retrain_study_multi.py --study calibrated  # data-calibrated clock retrain
-python d3qn/timing_multi.py                            # CPU inference latency
-python d3qn/split_study_multi.py --seeds 3             # 5-split sensitivity
+python -m pytest tests/ -q          # run automated checks
+python run_part_a.py --report-only  # view saved Part A tables (drop --report-only to retrain)
+python run_part_b.py --report-only  # view saved Part B tables (drop --report-only to retrain)
 ```
