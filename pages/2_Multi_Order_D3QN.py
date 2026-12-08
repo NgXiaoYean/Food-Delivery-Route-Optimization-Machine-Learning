@@ -549,82 +549,87 @@ elif step_idx == 1:
         )
         st.markdown(f'<div class="kpi-grid">{kpi_time}{kpi_vs}{kpi_jams}</div>', unsafe_allow_html=True)
 
-        col_map, col_plan = st.columns([2.2, 1], gap="medium")
-        with col_map:
-            try:
-                locations = map_order_locations(file_versions([DATA_PATH])) if setup["mode"] == "dataset" else pd.DataFrame()
-                map_html, _ = build_map(runs, primary, setup, locations)
-                st.iframe(map_html, height=480)
+        p2_views = ("🗺️ Street map", "🎮 Live moving grid")
+        p2_view = st.segmented_control(
+            "Display mode", p2_views, default=p2_views[0],
+            required=True, label_visibility="collapsed", key="p2_view_mode",
+        ) or p2_views[0]
+
+        if p2_view == p2_views[1]:
+            stage_meta = {"label": "Trained model", "episode": 4000}
+            st.iframe(multi_animation_html(label(primary), stage_meta, ref), height=500)
+        else:
+            col_map, col_plan = st.columns([2.2, 1], gap="medium")
+            with col_map:
+                try:
+                    locations = map_order_locations(file_versions([DATA_PATH])) if setup["mode"] == "dataset" else pd.DataFrame()
+                    map_html, _ = build_map(runs, primary, setup, locations)
+                    st.iframe(map_html, height=480)
+                    st.markdown(
+                        '<div class="real-sim">'
+                        '<span><span class="tag real">Real</span>Street-map background</span>'
+                        '<span><span class="tag sim">Simulated</span>10×10 grid route, traffic jams & time</span>'
+                        "</div>",
+                        unsafe_allow_html=True,
+                    )
+                except (ValueError, IndexError, KeyError, OSError) as exc:
+                    st.warning(f"Street-map view unavailable: {exc}")
+
+            with col_plan:
+                if ref["pickup"]:
+                    timeline = []
+                    rcount = len(ref["pickup"]["restaurants"])
+                    for idx, minute in enumerate(ref["pickup"]["arrivals"]):
+                        custs = [str(i + 1) for i in range(ref["n_initial"]) if min(i, rcount - 1) == idx]
+                        detail = f"Orders for customer {', '.join(custs)}"
+                        timeline.append((minute, idx, "store", "🏪", f"Pick up at Rest. {chr(65 + idx)}", detail, ""))
+                else:
+                    timeline = [(0.0, 0, "rider", "🛵", "Rider starts", "Orders already picked up", "")]
+
+                if ref["new_order_time"] is not None:
+                    timeline.append((ref["new_order_time"], 1, "store", "🆕", "New order arrives",
+                                     f"Customer {ref['n_initial'] + 1} added mid-trip", ""))
+
+                for stp, idx in ref["events"]:
+                    arrival, target = delivered_at[idx], ref["deadlines"][idx]
+                    pill = '<span class="pill good">On time</span>' if arrival <= target else '<span class="pill bad">Late</span>'
+                    timeline.append((arrival, 2, "home", "🏠", f"Deliver to customer {idx + 1}",
+                                     f"Target ≤ {target:.0f} min · move {stp}", pill))
+                timeline.sort(key=lambda item: (item[0], item[1]))
+
+                stops = [
+                    f'<div class="stop"><div class="stop-icon {kind}">{icon}</div><div class="stop-body">'
+                    f'<div class="stop-row"><span class="stop-title">{title}{pill}</span>'
+                    f'<span class="stop-time">{minute:.0f} min</span></div>'
+                    f'<div class="stop-meta">{detail}</div></div></div>'
+                    for minute, _, kind, icon, title, detail, pill in timeline
+                ]
+                for idx in range(total_orders):
+                    if idx not in delivered_at:
+                        stops.append(
+                            '<div class="stop"><div class="stop-icon home">⚠️</div><div class="stop-body">'
+                            f'<div class="stop-row"><span class="stop-title">Customer {idx + 1}'
+                            '<span class="pill bad">Not reached</span></span><span class="stop-time">—</span></div>'
+                            f'<div class="stop-meta">Target ≤ {ref["deadlines"][idx]:.0f} min</div></div></div>'
+                        )
+
+                total_steps = ref["info"].get("steps", len(ref["trail"]) - 1) + (ref["pickup"]["steps"] if ref["pickup"] else 0)
+                facts_html = "".join(
+                    f'<div class="fact"><span>{k}</span><span>{v}</span></div>'
+                    for k, v in [
+                        ("Planner", escape(label(primary))),
+                        ("Traffic", f"{TRAFFIC_ICONS[ref['traffic']]} {TRAFFIC[ref['traffic']]}"),
+                        ("Weather", f"{WEATHER_ICONS[ref['weather']]} {WEATHER[ref['weather']]}"),
+                        ("Total moves", str(total_steps)),
+                    ]
+                )
                 st.markdown(
-                    '<div class="real-sim">'
-                    '<span><span class="tag real">Real</span>Street-map background</span>'
-                    '<span><span class="tag sim">Simulated</span>10×10 grid route, traffic jams & time</span>'
-                    "</div>",
+                    '<div class="panel"><div class="panel-title">Stop-by-stop plan</div>'
+                    '<div class="panel-sub">Drop-off order chosen by the AI</div>'
+                    f'<div class="stops">{"".join(stops)}</div>'
+                    f'<div class="facts">{facts_html}</div></div>',
                     unsafe_allow_html=True,
                 )
-            except (ValueError, IndexError, KeyError, OSError) as exc:
-                st.warning(f"Street-map view unavailable: {exc}")
-
-            with st.expander("See the AI's 10×10 city grid"):
-                fig = draw(runs, env.n)
-                st.pyplot(fig)
-                plt.close(fig)
-
-        with col_plan:
-            if ref["pickup"]:
-                timeline = []
-                rcount = len(ref["pickup"]["restaurants"])
-                for idx, minute in enumerate(ref["pickup"]["arrivals"]):
-                    custs = [str(i + 1) for i in range(ref["n_initial"]) if min(i, rcount - 1) == idx]
-                    detail = f"Orders for customer {', '.join(custs)}"
-                    timeline.append((minute, idx, "store", "🏪", f"Pick up at Rest. {chr(65 + idx)}", detail, ""))
-            else:
-                timeline = [(0.0, 0, "rider", "🛵", "Rider starts", "Orders already picked up", "")]
-
-            if ref["new_order_time"] is not None:
-                timeline.append((ref["new_order_time"], 1, "store", "🆕", "New order arrives",
-                                 f"Customer {ref['n_initial'] + 1} added mid-trip", ""))
-
-            for stp, idx in ref["events"]:
-                arrival, target = delivered_at[idx], ref["deadlines"][idx]
-                pill = '<span class="pill good">On time</span>' if arrival <= target else '<span class="pill bad">Late</span>'
-                timeline.append((arrival, 2, "home", "🏠", f"Deliver to customer {idx + 1}",
-                                 f"Target ≤ {target:.0f} min · move {stp}", pill))
-            timeline.sort(key=lambda item: (item[0], item[1]))
-
-            stops = [
-                f'<div class="stop"><div class="stop-icon {kind}">{icon}</div><div class="stop-body">'
-                f'<div class="stop-row"><span class="stop-title">{title}{pill}</span>'
-                f'<span class="stop-time">{minute:.0f} min</span></div>'
-                f'<div class="stop-meta">{detail}</div></div></div>'
-                for minute, _, kind, icon, title, detail, pill in timeline
-            ]
-            for idx in range(total_orders):
-                if idx not in delivered_at:
-                    stops.append(
-                        '<div class="stop"><div class="stop-icon home">⚠️</div><div class="stop-body">'
-                        f'<div class="stop-row"><span class="stop-title">Customer {idx + 1}'
-                        '<span class="pill bad">Not reached</span></span><span class="stop-time">—</span></div>'
-                        f'<div class="stop-meta">Target ≤ {ref["deadlines"][idx]:.0f} min</div></div></div>'
-                    )
-
-            total_steps = ref["info"].get("steps", len(ref["trail"]) - 1) + (ref["pickup"]["steps"] if ref["pickup"] else 0)
-            facts_html = "".join(
-                f'<div class="fact"><span>{k}</span><span>{v}</span></div>'
-                for k, v in [
-                    ("Planner", escape(label(primary))),
-                    ("Traffic", f"{TRAFFIC_ICONS[ref['traffic']]} {TRAFFIC[ref['traffic']]}"),
-                    ("Weather", f"{WEATHER_ICONS[ref['weather']]} {WEATHER[ref['weather']]}"),
-                    ("Total moves", str(total_steps)),
-                ]
-            )
-            st.markdown(
-                '<div class="panel"><div class="panel-title">Stop-by-stop plan</div>'
-                '<div class="panel-sub">Drop-off order chosen by the AI</div>'
-                f'<div class="stops">{"".join(stops)}</div>'
-                f'<div class="facts">{facts_html}</div></div>',
-                unsafe_allow_html=True,
-            )
 
         if len(runs) > 1:
             with st.expander("Route comparison table", expanded=compare_all or include_oracle):
@@ -855,7 +860,7 @@ else:
             }
             scen_name = SCENARIO_LABELS[st.session_state["p2_scen_short"]]
             watched = cached_rollout(watch_model, int(st.session_state["p2_seed"]), st.session_state["p2_setup"], scen_name)
-            st.iframe(multi_animation_html(watch_model, checkpoint_stage, watched), height=455)
+            st.iframe(multi_animation_html(watch_model, checkpoint_stage, watched), height=500)
         except (OSError, ValueError, RuntimeError, KeyError) as exc:
             st.warning(f"Could not replay this model: {exc}")
     else:

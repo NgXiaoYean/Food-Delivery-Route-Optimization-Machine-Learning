@@ -26,7 +26,7 @@ from compare.learning_view import (
     shortest_distance_policy,
     validation_progress,
 )
-from compare.route_animation import animation_html
+from compare.route_animation import animation_html, race_animation_html
 from env import DeliveryEnv, TRAFFIC_MAP, WEATHER_MAP, haversine_km, load_orders
 from evaluate import greedy_policy, planner_policy
 from shared import split_orders, split_orders_single_3way
@@ -242,12 +242,16 @@ def load_system_resources(versions):
     return train_orders, test_orders, catalog_df, policies
 
 
-def simulate_single_episode(policy_fn, test_orders, seed: int, custom_cfg=None, train_max_km=None):
+def simulate_single_episode(
+    policy_fn, test_orders, seed: int, custom_cfg=None, train_max_km=None, custom_hotspots=None
+):
     if train_max_km is None and "train_orders" in globals():
         train_max_km = float(train_orders["distance_km"].quantile(0.95))
     name = next((n for n, p in all_policies.items() if p is policy_fn), None)
-    if name is None:
-        return _simulate_single_episode(policy_fn, test_orders, seed, custom_cfg, train_max_km)
+    if name is None or custom_hotspots is not None:
+        return _simulate_single_episode(
+            policy_fn, test_orders, seed, custom_cfg, train_max_km, custom_hotspots=custom_hotspots
+        )
     request = dict(model=name, seed=seed, custom=custom_cfg, scale=train_max_km)
     return route_result(
         "single-trip", RESOURCE_VERSIONS, request,
@@ -255,7 +259,9 @@ def simulate_single_episode(policy_fn, test_orders, seed: int, custom_cfg=None, 
     )
 
 
-def _simulate_single_episode(policy_fn, test_orders, seed: int, custom_cfg=None, train_max_km=None):
+def _simulate_single_episode(
+    policy_fn, test_orders, seed: int, custom_cfg=None, train_max_km=None, custom_hotspots=None
+):
     hotspot_frac = custom_cfg["hotspot_frac"] if custom_cfg else 0.15
     if train_max_km is None and "train_orders" in globals():
         train_max_km = float(train_orders["distance_km"].quantile(0.95))
@@ -270,6 +276,9 @@ def _simulate_single_episode(policy_fn, test_orders, seed: int, custom_cfg=None,
         env.benchmark_min = CUSTOM_TARGET_MIN
         env.steps = 0
         env.elapsed_min = 0.0
+
+    if custom_hotspots is not None:
+        env.hotspots = np.asarray(custom_hotspots, dtype=bool).copy()
 
     start_pos, dest_pos = env.pos, env.dest
     manhattan_dist = abs(start_pos[0] - dest_pos[0]) + abs(start_pos[1] - dest_pos[1])
@@ -613,9 +622,18 @@ def stage_options(model_name):
     return ordered, labels
 
 
-def cached_replay(model_name, primary_sim, stage=None):
+def cached_replay(model_name, primary_sim, stage=None, include_brain: bool = False):
+    custom_jams = st.session_state.get("p1_custom_jams")
+    if custom_jams is not None:
+        policy = (
+            cached_demo_policy(model_name, stage)
+            if stage is not None
+            else {"shortest": shortest_distance_policy, "fastest": fastest_time_policy}[model_name]
+        )
+        return replay(policy, test_orders, primary_sim, include_brain=include_brain)
+
     request = dict(
-        model=model_name, stage=stage,
+        model=model_name, stage=stage, include_brain=include_brain,
         seed=int(st.session_state["p1_seed"]),
         custom=st.session_state["p1_custom_cfg"],
         primary_model=st.session_state["p1_model"],
@@ -627,7 +645,7 @@ def cached_replay(model_name, primary_sim, stage=None):
             if stage is not None
             else {"shortest": shortest_distance_policy, "fastest": fastest_time_policy}[model_name]
         )
-        return replay(policy, test_orders, primary_sim)
+        return replay(policy, test_orders, primary_sim, include_brain=include_brain)
 
     return route_result("single-replay", RESOURCE_VERSIONS, request, compute)
 
@@ -763,11 +781,17 @@ elif step_idx == 1:
             "Show yellow jam zones on map", value=st.session_state["p1_show_hotspots"],
         )
 
-    # ---- Run simulation ----
+    # ---- Run simulation (respecting any custom jams placed in Jam Playground) ----
     selected_seed = int(st.session_state["p1_seed"])
     custom_cfg = st.session_state["p1_custom_cfg"]
     use_custom = bool(custom_cfg.get("use_custom"))
     primary_model = st.session_state["p1_model"]
+
+    jam_context_key = (selected_seed, json.dumps(custom_cfg, sort_keys=True))
+    if st.session_state.get("p1_jam_context_key") != jam_context_key:
+        st.session_state["p1_jam_context_key"] = jam_context_key
+        st.session_state["p1_custom_jams"] = None
+    custom_jams = st.session_state.get("p1_custom_jams")
 
     order_meta = catalog_df.loc[catalog_df["seed"] == selected_seed].iloc[0].to_dict()
     if use_custom:
@@ -790,13 +814,19 @@ elif step_idx == 1:
 
     with st.spinner("Planning route..."):
         sims = {
-            name: simulate_single_episode(all_policies[name], test_orders, selected_seed, custom_cfg)
+            name: simulate_single_episode(
+                all_policies[name], test_orders, selected_seed, custom_cfg,
+                custom_hotspots=custom_jams,
+            )
             for name in active_models
         }
         baseline_sim = (
             sims["Direct Route (Baseline)"]
             if "Direct Route (Baseline)" in sims
-            else simulate_single_episode(greedy_policy, test_orders, selected_seed, custom_cfg)
+            else simulate_single_episode(
+                greedy_policy, test_orders, selected_seed, custom_cfg,
+                custom_hotspots=custom_jams,
+            )
         )
         primary_sim = sims[primary_model]
         env_ref = primary_sim["env"]
@@ -829,7 +859,7 @@ elif step_idx == 1:
             "good" if primary_sim["on_time"] else "bad",
         )
         if time_saved > 0:
-            kpi_saved = html_kpi("⚡", "Time saved", f"{time_saved:.1f} min", f"Faster than straight route", "good")
+            kpi_saved = html_kpi("⚡", "Time saved", f"{time_saved:.1f} min", "Faster than straight route", "good")
         elif time_saved == 0:
             kpi_saved = html_kpi("⚡", "vs. Straight route", "Same time", "No jams blocked the straight path")
         else:
@@ -842,73 +872,135 @@ elif step_idx == 1:
     )
     st.markdown(f'<div class="kpi-grid">{kpi_time}{kpi_saved}{kpi_jams}</div>', unsafe_allow_html=True)
 
-    # ---- Map + Trip card ----
-    col_map, col_plan = st.columns([2.2, 1], gap="medium")
-    with col_map:
-        fmap = build_route_map(order_meta, sims, primary_model, st.session_state["p1_show_hotspots"])
-        st.iframe(fmap.get_root().render(), height=480)
-        st.markdown(
-            '<div class="real-sim">'
-            + (
-                '<span><span class="tag sim">Custom</span>Illustrative street locations</span>'
-                if use_custom else '<span><span class="tag real">Real</span>Street map & order locations</span>'
-            )
-            + '<span><span class="tag sim">Simulated</span>AI route, traffic jams & travel time</span>'
-            + "</div>",
-            unsafe_allow_html=True,
-        )
-        with st.expander("See the AI's 10×10 city grid"):
-            grid_trace = {
-                "start": list(primary_sim["start"]),
-                "dest": list(primary_sim["dest"]),
-                "points": [list(p) for p in primary_sim["path"]],
-                "hotspots": np.argwhere(env_ref.hotspots).tolist(),
-            }
-            st.markdown(grid_svg(grid_trace), unsafe_allow_html=True)
+    # ---- View mode: Street map | Live moving grid | Interactive jam playground ----
+    view_modes = ("🗺️ Street map", "🎮 Live moving grid", "🚧 Jam playground")
+    view_mode = st.segmented_control(
+        "Display mode", view_modes, default=view_modes[0],
+        required=True, label_visibility="collapsed", key="p1_view_mode",
+    ) or view_modes[0]
 
-    with col_plan:
-        pickup_meta = (
-            "Custom trip" if use_custom
-            else f"Order #{order_meta['order_id']} · {order_meta['city']}"
-        )
-        stops = [
-            '<div class="stop"><div class="stop-icon store">🏪</div><div class="stop-body">'
-            '<div class="stop-row"><span class="stop-title">Pick up at restaurant</span>'
-            '<span class="stop-time">0 min</span></div>'
-            f'<div class="stop-meta">{pickup_meta}</div></div></div>'
-        ]
-        if primary_sim["delivered"]:
-            pill = '<span class="pill good">On time</span>' if primary_sim["on_time"] else '<span class="pill bad">Late</span>'
-            stops.append(
-                '<div class="stop"><div class="stop-icon home">🏠</div><div class="stop-body">'
-                f'<div class="stop-row"><span class="stop-title">Deliver to customer{pill}</span>'
-                f'<span class="stop-time">{primary_sim["minutes"]:.1f} min</span></div>'
-                f'<div class="stop-meta">{primary_sim["steps"]} moves · {primary_sim["hotspot_hits"]} jam{"s" if primary_sim["hotspot_hits"] != 1 else ""} hit</div>'
-                '</div></div>'
-            )
+    def _live_brain_trace():
+        if record and primary_model in record["models"]:
+            stages_all = record["models"][primary_model]["stages"]
+            best_stage = next((s for s in stages_all if s.get("kind") == "best"), stages_all[0])
+            trace = cached_replay(primary_model, primary_sim, best_stage, include_brain=True)
+            stage_meta = {"label": "Trained model", "episode": best_stage["episode"]}
         else:
-            stops.append(
-                '<div class="stop"><div class="stop-icon home">⚠️</div><div class="stop-body">'
-                '<div class="stop-row"><span class="stop-title">Not delivered<span class="pill bad">Timed out</span></span>'
-                f'<span class="stop-time">{primary_sim["minutes"]:.1f} min</span></div>'
-                f'<div class="stop-meta">Hit the {primary_sim["steps"]}-move limit</div></div></div>'
+            trace = replay(all_policies[primary_model], test_orders, primary_sim, include_brain=True)
+            stage_meta = {"label": "Trained model", "episode": 4000}
+        return trace, stage_meta
+
+    if view_mode == view_modes[0]:
+        col_map, col_plan = st.columns([2.2, 1], gap="medium")
+        with col_map:
+            fmap = build_route_map(order_meta, sims, primary_model, st.session_state["p1_show_hotspots"])
+            st.iframe(fmap.get_root().render(), height=480)
+            st.markdown(
+                '<div class="real-sim">'
+                + (
+                    '<span><span class="tag sim">Custom</span>Illustrative street locations</span>'
+                    if use_custom else '<span><span class="tag real">Real</span>Street map & order locations</span>'
+                )
+                + '<span><span class="tag sim">Simulated</span>AI route, traffic jams & travel time</span>'
+                + "</div>",
+                unsafe_allow_html=True,
             )
 
-        facts = [
-            ("Traffic", f"{TRAFFIC_ICONS[env_ref.traffic]} {TRAFFIC_LABELS[env_ref.traffic]}"),
-            ("Weather", f"{WEATHER_ICONS[env_ref.weather]} {WEATHER_LABELS[env_ref.weather]}"),
-            ("Target time", f"≤ {target_min:.0f} min"),
-        ]
-        if not use_custom:
-            facts.append(("Rider rating", f"⭐ {order_meta['rider_rating']:.1f}"))
-        facts_html = "".join(f'<div class="fact"><span>{k}</span><span>{v}</span></div>' for k, v in facts)
-        st.markdown(
-            '<div class="panel"><div class="panel-title">Trip details</div>'
-            '<div class="panel-sub">Start to drop-off</div>'
-            f'<div class="stops">{"".join(stops)}</div>'
-            f'<div class="facts">{facts_html}</div></div>',
-            unsafe_allow_html=True,
-        )
+        with col_plan:
+            pickup_meta = (
+                "Custom trip" if use_custom
+                else f"Order #{order_meta['order_id']} · {order_meta['city']}"
+            )
+            stops = [
+                '<div class="stop"><div class="stop-icon store">🏪</div><div class="stop-body">'
+                '<div class="stop-row"><span class="stop-title">Pick up at restaurant</span>'
+                '<span class="stop-time">0 min</span></div>'
+                f'<div class="stop-meta">{pickup_meta}</div></div></div>'
+            ]
+            if primary_sim["delivered"]:
+                pill = '<span class="pill good">On time</span>' if primary_sim["on_time"] else '<span class="pill bad">Late</span>'
+                stops.append(
+                    '<div class="stop"><div class="stop-icon home">🏠</div><div class="stop-body">'
+                    f'<div class="stop-row"><span class="stop-title">Deliver to customer{pill}</span>'
+                    f'<span class="stop-time">{primary_sim["minutes"]:.1f} min</span></div>'
+                    f'<div class="stop-meta">{primary_sim["steps"]} moves · {primary_sim["hotspot_hits"]} jam{"s" if primary_sim["hotspot_hits"] != 1 else ""} hit</div>'
+                    '</div></div>'
+                )
+            else:
+                stops.append(
+                    '<div class="stop"><div class="stop-icon home">⚠️</div><div class="stop-body">'
+                    '<div class="stop-row"><span class="stop-title">Not delivered<span class="pill bad">Timed out</span></span>'
+                    f'<span class="stop-time">{primary_sim["minutes"]:.1f} min</span></div>'
+                    f'<div class="stop-meta">Hit the {primary_sim["steps"]}-move limit</div></div></div>'
+                )
+
+            facts = [
+                ("Traffic", f"{TRAFFIC_ICONS[env_ref.traffic]} {TRAFFIC_LABELS[env_ref.traffic]}"),
+                ("Weather", f"{WEATHER_ICONS[env_ref.weather]} {WEATHER_LABELS[env_ref.weather]}"),
+                ("Target time", f"≤ {target_min:.0f} min"),
+            ]
+            if not use_custom:
+                facts.append(("Rider rating", f"⭐ {order_meta['rider_rating']:.1f}"))
+            facts_html = "".join(f'<div class="fact"><span>{k}</span><span>{v}</span></div>' for k, v in facts)
+            st.markdown(
+                '<div class="panel"><div class="panel-title">Trip details</div>'
+                '<div class="panel-sub">Start to drop-off</div>'
+                f'<div class="stops">{"".join(stops)}</div>'
+                f'<div class="facts">{facts_html}</div></div>',
+                unsafe_allow_html=True,
+            )
+
+    elif view_mode == view_modes[1]:
+        trace, stage_meta = _live_brain_trace()
+        st.iframe(animation_html(model_label(primary_model), stage_meta, trace), height=500)
+
+    else:
+        # ---- Interactive Jam Playground: click any block to drop/remove traffic jams! ----
+        b1, b2, b3, _ = st.columns([1.4, 1.0, 1.0, 1.6])
+        if b1.button("🚧 Drop jam on AI's path", type="primary", width="stretch", key="jam_block_path"):
+            updated = env_ref.hotspots.copy()
+            mid_cells = [c for c in primary_sim["path"][1:-1] if not updated[c]]
+            if mid_cells:
+                updated[mid_cells[len(mid_cells) // 2]] = True
+                st.session_state["p1_custom_jams"] = updated
+                st.rerun()
+        if b2.button("🧹 Clear jams", width="stretch", key="jam_clear"):
+            st.session_state["p1_custom_jams"] = np.zeros_like(env_ref.hotspots, dtype=bool)
+            st.rerun()
+        if b3.button("↺ Reset jams", width="stretch", key="jam_reset"):
+            st.session_state["p1_custom_jams"] = None
+            st.rerun()
+
+        col_edit, col_live = st.columns([1.05, 1.45], gap="medium")
+        with col_edit:
+            st.markdown("**Click any square to add or remove a jam** (🏪 start · 🏠 goal · 🔵 path · 🔴 jam)")
+            st.markdown(
+                "<style>"
+                "div[data-testid='stHorizontalBlock'] button[kind='secondary'] { padding: 2px 0 !important; min-height: 32px !important; font-size: 13px !important; }"
+                "</style>",
+                unsafe_allow_html=True,
+            )
+            path_set = set(primary_sim["path"])
+            start_cell, dest_cell = primary_sim["start"], primary_sim["dest"]
+            for r in range(env_ref.n):
+                row_cols = st.columns(env_ref.n, gap="small")
+                for c in range(env_ref.n):
+                    cell = (r, c)
+                    is_jam = bool(env_ref.hotspots[r, c])
+                    if cell == start_cell:
+                        row_cols[c].button("🏪", key=f"pg_{r}_{c}", disabled=True, width="stretch")
+                    elif cell == dest_cell:
+                        row_cols[c].button("🏠", key=f"pg_{r}_{c}", disabled=True, width="stretch")
+                    else:
+                        icon = "🔴" if is_jam else ("🔵" if cell in path_set else "⬜")
+                        if row_cols[c].button(icon, key=f"pg_{r}_{c}", width="stretch"):
+                            updated = env_ref.hotspots.copy()
+                            updated[r, c] = not is_jam
+                            st.session_state["p1_custom_jams"] = updated
+                            st.rerun()
+        with col_live:
+            trace, stage_meta = _live_brain_trace()
+            st.iframe(animation_html(model_label(primary_model), stage_meta, trace), height=500)
 
     step_footer("p1_step", step_idx, STEPS)
 
@@ -1069,14 +1161,14 @@ elif step_idx == 2:
 
 
 # ==============================================================================
-# STEP 4 · WATCH IT LEARN
+# STEP 4 · WATCH IT LEARN (LIVE RACE + AI BRAIN SLIDER)
 # ==============================================================================
 else:
-    section_title("Watch the AI learn", "Drag the slider from untrained to trained and press Play.")
+    section_title("Watch the AI learn", "See how random guessing turns into smart jam-dodging routes.")
     learn_steps([
         ("Explore", "At 0 practice trips, the rider guesses randomly and gets lost."),
         ("Get feedback", "Traffic jams lose points; delivering quickly earns +50 points."),
-        ("Improve", "After thousands of practice trips, it smoothly steers around jams."),
+        ("Improve", "After thousands of practice trips, every grid arrow guides the rider cleanly around jams."),
     ])
 
     if not record:
@@ -1100,27 +1192,54 @@ else:
             p_sim = simulate_single_episode(
                 all_policies[st.session_state["p1_model"]],
                 test_orders, int(st.session_state["p1_seed"]), st.session_state["p1_custom_cfg"],
+                custom_hotspots=st.session_state.get("p1_custom_jams"),
             )
-            col_m, col_s = st.columns([1, 2], gap="medium")
-            with col_m:
+            c_mode, c_mod = st.columns([1.8, 1.2], gap="medium")
+            learn_modes = ("🏁 Live Race: Untrained vs. Trained", "🎚️ Training Slider + AI Brain")
+            with c_mode:
+                learn_mode = st.segmented_control(
+                    "Watch mode", learn_modes, default=learn_modes[0],
+                    required=True, key="p1_learn_mode",
+                ) or learn_modes[0]
+            with c_mod:
                 chosen_model = st.selectbox(
                     "AI model", model_names, key="learning_algorithm",
                     index=model_names.index(winner) if winner in model_names else 0,
                 )
+
             stages, stage_labels = stage_options(chosen_model)
             if stages:
-                with col_s:
+                if learn_mode == learn_modes[0] and len(stages) >= 2:
+                    early_stage = stages[0]
+                    trained_stage = stages[-1]
+                    try:
+                        early_trace = cached_replay(chosen_model, p_sim, early_stage, include_brain=True)
+                        trained_trace = cached_replay(chosen_model, p_sim, trained_stage, include_brain=True)
+                        st.iframe(
+                            race_animation_html(
+                                f"{chosen_model} · Untrained",
+                                f"{early_stage['episode']:,} practice trips",
+                                early_trace,
+                                f"{chosen_model} · Fully Trained",
+                                f"{trained_stage['episode']:,} practice trips",
+                                trained_trace,
+                            ),
+                            height=540,
+                        )
+                    except (ImportError, FileNotFoundError, ValueError, RuntimeError) as exc:
+                        st.warning(f"Could not build live race: {exc}")
+                else:
                     chosen_label = st.select_slider(
-                        "Training stage (drag left for untrained)",
+                        "Training stage (drag left for untrained, right for fully trained)",
                         options=stage_labels, value=stage_labels[-1],
                         key=f"learning_stage_{chosen_model}",
                     )
-                chosen_stage = stages[stage_labels.index(chosen_label)]
-                try:
-                    selected_route = cached_replay(chosen_model, p_sim, chosen_stage)
-                    st.iframe(animation_html(chosen_model, chosen_stage, selected_route), height=455)
-                except (ImportError, FileNotFoundError, ValueError, RuntimeError) as exc:
-                    st.warning(f"Could not replay this stage: {exc}")
+                    chosen_stage = stages[stage_labels.index(chosen_label)]
+                    try:
+                        selected_route = cached_replay(chosen_model, p_sim, chosen_stage, include_brain=True)
+                        st.iframe(animation_html(chosen_model, chosen_stage, selected_route), height=500)
+                    except (ImportError, FileNotFoundError, ValueError, RuntimeError) as exc:
+                        st.warning(f"Could not replay this stage: {exc}")
 
             details = record["models"][chosen_model]
             best_episode = next(

@@ -1,4 +1,5 @@
 """Shared light theme, pure-navigation sidebar, and guided 4-step walkthrough helpers."""
+from pathlib import Path
 import streamlit as st
 
 THEME_CSS = """
@@ -218,7 +219,11 @@ def sidebar_header(current: str) -> None:
         unsafe_allow_html=True,
     )
     st.markdown('<div class="nav-label">Sections</div>', unsafe_allow_html=True)
-    for target, title, icon, desc in NAV_ITEMS:
+    items = list(NAV_ITEMS)
+    dev_page = Path(__file__).resolve().parent / "pages" / "4_Dev_Diagnostics.py"
+    if dev_page.is_file():
+        items.append(("pages/4_Dev_Diagnostics.py", "Dev Diagnostics (temp)", "🛠️", "Delete file to hide"))
+    for target, title, icon, desc in items:
         if target == current:
             st.markdown(
                 f'<div class="nav-current">'
