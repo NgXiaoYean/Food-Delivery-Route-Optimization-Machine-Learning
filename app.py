@@ -28,7 +28,7 @@ from compare.learning_view import (
 )
 from compare.route_animation import animation_html, race_animation_html
 from env import DeliveryEnv, TRAFFIC_MAP, WEATHER_MAP, haversine_km
-from evaluate import greedy_policy, planner_policy
+from evaluate import greedy_policy
 from shared import split_orders, split_orders_single_3way
 from ui_cache import app_versions, fetch_osrm_road_cached, read_csv, route_result
 from ui_shared import (
@@ -40,8 +40,10 @@ from ui_shared import (
     page_hero,
     section_title,
     sidebar_header,
+    split_trip_label,
     step_nav_footer,
     step_progress_bar,
+    trip_chip_html,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -57,23 +59,25 @@ RESOURCE_VERSIONS = app_versions(
 )
 
 CUSTOM_TARGET_MIN = 45.0
-PART_A_ORDER = ("Q-Learning", "DQN", "Double DQN", "Dueling DQN", "D3QN")
+PART_A_ORDER = ("Q-Learning", "DQN", "Double DQN", "D3QN", "Dueling DQN")  # fixed display order
 SINGLE_TUNE_MODELS = ("Dueling DQN", "D3QN")
 SINGLE_TUNE_MAPS = {
     "seen_map_0": "Familiar traffic map",
     "unseen_map_202": "Unfamiliar traffic map",
 }
 SCENARIO_PRESETS = {
-    "🔥 Rush Hour Storm (Order #17 · 12 moves)": 17,
-    "🌫️ Cross-Town Jam (Order #340 · 16 moves)": 340,
-    "☀️ Long City Trip (Order #330 · 17 moves)": 330,
+    # "Test trip #N" is the seed of one of the 500 held-out test trips (not the dataset's order ID,
+    # which the Trip details panel shows).
+    "🔥 Rush Hour Storm (Test trip #17 · 12 moves)": 17,
+    "🌫️ Cross-Town Jam (Test trip #340 · 16 moves)": 340,
+    "☀️ Long City Trip (Test trip #330 · 17 moves)": 330,
     "🎛️ Browse 500 orders / Custom…": None,
 }
 
 CITY_PREFIX_MAP = {
     "MUM": "Mumbai", "BANG": "Bangalore", "PUNE": "Pune", "HYD": "Hyderabad",
-    "KOL": "Kolkata", "CHEN": "Chennai", "JAI": "Jaipur", "COIMB": "Coimbatore",
-    "IND": "Indore", "KOC": "Kochi", "LUDH": "Ludhiana", "DEH": "Dehradun",
+    "KOL": "Kolkata", "CHEN": "Chennai", "JAP": "Jaipur", "COIMB": "Coimbatore",
+    "INDO": "Indore", "KOC": "Kochi", "LUDH": "Ludhiana", "DEH": "Dehradun",
     "MYS": "Mysore", "AGR": "Agra", "ALH": "Allahabad", "AURG": "Aurangabad",
     "BHP": "Bhopal", "GOA": "Goa", "KNPR": "Kanpur", "KNP": "Kanpur",
     "RANCHI": "Ranchi", "SUR": "Surat", "VAD": "Vadodara",
@@ -102,7 +106,7 @@ MODEL_INFO = {
     "DQN": ("DQN", "Standard neural network that learns turns from nearby traffic."),
     "Q-Learning": ("Q-Learning", "Simple memory table — fast, but struggles on unfamiliar traffic maps."),
     "Direct Route (Baseline)": ("Greedy (Straight)", "Walks straight row-first then column-first, ignoring traffic jams."),
-    "Fastest-Time Planner": ("Dijkstra (Oracle)", "Best-case reference that sees the entire traffic map ahead of time."),
+    "Fastest-Time Planner": ("Dijkstra (Oracle)", "Fastest possible route in minutes — sees the entire traffic map ahead of time."),
 }
 
 
@@ -209,7 +213,8 @@ def load_system_resources(versions):
 @st.cache_resource(show_spinner=False, max_entries=16)
 def _load_single_policy(name: str, kind: str, target: str, versions):
     if kind == "builtin":
-        return greedy_policy if target == "greedy" else planner_policy
+        # Same fastest-time Dijkstra as the "Dijkstra (Oracle)" grid card, so the label means one thing.
+        return greedy_policy if target == "greedy" else fastest_time_policy
     if kind == "demo":
         return load_policy(name, {"file": target})
     if kind == "legacy_d3qn":
@@ -366,7 +371,9 @@ def make_pin_icon(symbol: str, label: str, bg_color: str, border_color: str) -> 
     return folium.DivIcon(html=html, icon_size=(120, 28), icon_anchor=(60, 14))
 
 
-def build_route_map(order_meta: dict, sims: dict, primary_model: str):
+def build_route_map(order_meta: dict, sims: dict, primary_model: str, show_baseline: bool = True):
+    if not show_baseline:
+        sims = {primary_model: sims[primary_model]}
     first_sim = sims[primary_model]
     env = first_sim["env"]
     custom_map = order_meta["order_id"] == "Custom"
@@ -487,6 +494,12 @@ def build_route_map(order_meta: dict, sims: dict, primary_model: str):
     m.fit_bounds(fit_box)
 
     map_var = m.get_name()
+    greedy_legend = (
+        "'<div style=\"display:flex;align-items:center;gap:7px;\">' +"
+        "'<span style=\"display:inline-block;width:18px;height:0;border-top:4px dashed #A21CAF;\"></span>' +"
+        "'<span>Greedy baseline (ignores jams)</span>' +"
+        "'</div>' +"
+    ) if "Direct Route (Baseline)" in sims and primary_model != "Direct Route (Baseline)" else ""
     leaflet_js = f"""
     <script>
     window.addEventListener("load", function() {{
@@ -520,10 +533,7 @@ def build_route_map(order_meta: dict, sims: dict, primary_model: str):
                         '<span style="display:inline-block;width:18px;height:3.5px;background:#2563EB;border-radius:2px;"></span>' +
                         '<span>RL agent route</span>' +
                     '</div>' +
-                    '<div style="display:flex;align-items:center;gap:7px;">' +
-                        '<span style="display:inline-block;width:18px;height:0;border-top:4px dashed #A21CAF;"></span>' +
-                        '<span>Greedy baseline (ignores jams)</span>' +
-                    '</div>' +
+                    {greedy_legend}
                     '<div style="display:flex;align-items:center;gap:6px;margin-top:3px;">' +
                         '<span>🏪 Restaurant</span><span>&middot;</span><span>🏠 Customer</span><span>&middot;</span>' +
                         '<span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;background:#F59E0B;color:#fff;border-radius:50%;font-size:9px;font-weight:700;">!</span>' +
@@ -556,8 +566,8 @@ def build_route_map(order_meta: dict, sims: dict, primary_model: str):
 
 
 @st.cache_data(show_spinner=False, max_entries=32, ttl=3600)
-def cached_map_html(versions, cache_key, _order_meta, _sims, primary_model: str) -> str:
-    return build_route_map(_order_meta, _sims, primary_model).get_root().render()
+def cached_map_html(versions, cache_key, _order_meta, _sims, primary_model: str, show_baseline: bool = True) -> str:
+    return build_route_map(_order_meta, _sims, primary_model, show_baseline).get_root().render()
 
 
 @st.cache_data(show_spinner=False, max_entries=4)
@@ -593,9 +603,18 @@ same_run = bool(record) and (
 comparison = part_a_summary.get("comparison", []) if same_run else []
 winner = part_a_summary.get("validation_winner") if same_run else None
 by_model = {row["model"]: row for row in comparison}
+# Neural agents whose test on-time rates sit within this many points are treated as tied
+# (no single "winner" is highlighted then).
+TIE_POINTS = 2.0
+_neural_on_time = [by_model[n]["on_time_pct"] for n in PART_A_ORDER if n != "Q-Learning" and n in by_model]
+neural_tied = len(_neural_on_time) > 1 and max(_neural_on_time) - min(_neural_on_time) <= TIE_POINTS
+# Best neural agent on the test on-time rate: the Bottom-line headline and the orange bar both use it.
+test_leader = max(
+    (n for n in PART_A_ORDER if n != "Q-Learning" and n in by_model),
+    key=lambda n: by_model[n]["on_time_pct"], default=None,
+)
 
-learned_order = ("Dueling DQN", "D3QN", "Double DQN", "DQN", "Q-Learning")
-policy_names = [name for name in learned_order if name in policy_specs] or ["Fastest-Time Planner"]
+policy_names = [name for name in PART_A_ORDER if name in policy_specs] or ["Fastest-Time Planner"]
 default_model = winner if winner in policy_names else policy_names[0]
 
 P1_STEPS = ("Try a Route", "Compare Agents", "How Agents Work")
@@ -607,14 +626,36 @@ P1_BENCH_VIEWS = (
 st.session_state.setdefault("p1_step", 0)
 st.session_state.setdefault("p1_preset_name", list(SCENARIO_PRESETS)[0])
 st.session_state.setdefault("p1_selected_seed", 17)
+if st.session_state["p1_preset_name"] not in SCENARIO_PRESETS:
+    # A session saved under an older preset label: re-attach it to the preset with the same seed.
+    _seed = st.session_state["p1_selected_seed"]
+    st.session_state["p1_preset_name"] = next(
+        (k for k, v in SCENARIO_PRESETS.items() if v == _seed and not st.session_state.get("p1_custom_cfg", {}).get("use_custom")),
+        list(SCENARIO_PRESETS)[-1],
+    )
 st.session_state.setdefault("p1_custom_cfg", {"use_custom": False, "hotspot_frac": 0.15})
 st.session_state.setdefault("p1_primary_model", default_model)
 st.session_state.setdefault("p1_view_mode", "🗺️ Street map")
+st.session_state.setdefault("p1_show_greedy", True)
+st.session_state.setdefault("p1_trip_ui", {
+    "mode": "Browse 500 real Zomato orders", "city": "All cities", "traffic_filter": "All",
+    "traffic": 3, "weather": 0, "jam_pct": 15, "distance": list(TRIP_PRESETS)[1],
+})
 st.session_state.setdefault("p1_bench_view", P1_BENCH_VIEWS[0])
-st.session_state.setdefault("p1_visual_models", [
-    "Dueling DQN", "D3QN", "Double DQN", "DQN", "Q-Learning",
-    "Greedy (Straight)", "Dijkstra (Oracle)", "Random",
-])
+# One fixed display order for every agent list on this page (picker chips and grid cards).
+ALL_VISUAL_OPTIONS = [
+    "Q-Learning", "DQN", "Double DQN", "D3QN", "Dueling DQN",
+    "Dijkstra (Oracle)", "Greedy (Straight)", "Random",
+]
+
+
+def in_display_order(names) -> list:
+    """Return the chosen agents sorted into ALL_VISUAL_OPTIONS order (unknown names dropped)."""
+    chosen = set(names)
+    return [n for n in ALL_VISUAL_OPTIONS if n in chosen]
+
+
+st.session_state.setdefault("p1_visual_models", list(ALL_VISUAL_OPTIONS))
 st.session_state.setdefault("p1_learn_mode_val", "⚔️ Race any 2 agents")
 st.session_state.setdefault("p1_race_left_val", "Greedy (Straight)")
 st.session_state.setdefault("p1_race_right_val", "Dueling DQN")
@@ -653,10 +694,6 @@ def stage_options(model_name):
     return ordered, labels
 
 
-ALL_VISUAL_OPTIONS = [
-    "Dueling DQN", "D3QN", "Double DQN", "DQN", "Q-Learning",
-    "Greedy (Straight)", "Dijkstra (Oracle)", "Random",
-]
 
 
 def _active_scenario_sim():
@@ -729,23 +766,35 @@ def p1_trip_dialog():
         view_opts,
         index=view_opts.index(cur_view) if cur_view in view_opts else 0,
     )
+    show_greedy = st.checkbox(
+        "Show Greedy route on street map",
+        value=bool(st.session_state["p1_show_greedy"]),
+        help="The dashed purple line. The Greedy comparison numbers stay either way.",
+    )
 
+    # Custom-trip widgets reopen with whatever was last applied (not hard-coded defaults), so
+    # changing only the view or agent doesn't wipe a custom scenario.
+    ui = st.session_state["p1_trip_ui"]
     if SCENARIO_PRESETS[preset_pick] is not None:
         sel_seed = SCENARIO_PRESETS[preset_pick]
         new_cfg = {"use_custom": False, "hotspot_frac": 0.15}
     else:
         st.divider()
+        mode_opts = ["Browse 500 real Zomato orders", "Make my own traffic & weather"]
         cust_mode = st.radio(
             "Build custom trip",
-            ["Browse 500 real Zomato orders", "Make my own traffic & weather"],
+            mode_opts,
+            index=mode_opts.index(ui["mode"]) if ui["mode"] in mode_opts else 0,
             horizontal=True,
             label_visibility="collapsed",
         )
+        ui_new = {"mode": cust_mode}
         if cust_mode == "Browse 500 real Zomato orders":
             fc1, fc2 = st.columns(2)
-            city_list = sorted(catalog_df["city"].unique().tolist())
-            sel_city = fc1.selectbox("City", ["All cities"] + city_list)
-            sel_traf = fc2.selectbox("Traffic", ["All", "Low", "Medium", "High", "Jam"])
+            city_opts = ["All cities"] + sorted(catalog_df["city"].unique().tolist())
+            traf_opts = ["All", "Low", "Medium", "High", "Jam"]
+            sel_city = fc1.selectbox("City", city_opts, index=city_opts.index(ui["city"]) if ui["city"] in city_opts else 0)
+            sel_traf = fc2.selectbox("Traffic", traf_opts, index=traf_opts.index(ui["traffic_filter"]) if ui["traffic_filter"] in traf_opts else 0)
             filtered = catalog_df.copy()
             if sel_city != "All cities":
                 filtered = filtered[filtered["city"] == sel_city]
@@ -758,15 +807,23 @@ def p1_trip_dialog():
                 r["seed"]: f"#{r['order_id']} · {r['city']} · {r['distance_km']} km ({r['traffic_label']})"
                 for _, r in filtered.iterrows()
             }
-            sel_seed = int(st.selectbox(f"Order ({len(opts)})", opts, format_func=lambda s: lbls[s]))
+            cur_seed = int(st.session_state["p1_selected_seed"])
+            sel_seed = int(st.selectbox(
+                f"Order ({len(opts)})", opts,
+                index=opts.index(cur_seed) if cur_seed in opts else 0,
+                format_func=lambda s: lbls[s],
+            ))
             new_cfg = {"use_custom": False, "hotspot_frac": 0.15}
+            ui_new.update(city=sel_city, traffic_filter=sel_traf)
         else:
+            dist_opts = list(TRIP_PRESETS)
             mc1, mc2 = st.columns(2)
-            t_lvl = mc1.selectbox("Traffic", [0, 1, 2, 3], index=3, format_func=lambda x: TRAFFIC_LABELS[x])
-            w_lvl = mc2.selectbox("Weather", [0, 1, 2, 3], index=0, format_func=lambda x: WEATHER_LABELS[x])
+            t_lvl = mc1.selectbox("Traffic", [0, 1, 2, 3], index=int(ui["traffic"]), format_func=lambda x: TRAFFIC_LABELS[x])
+            w_lvl = mc2.selectbox("Weather", [0, 1, 2, 3], index=int(ui["weather"]), format_func=lambda x: WEATHER_LABELS[x])
             mc3, mc4 = st.columns(2)
-            h_pct = mc3.slider("Jam blocks", 5, 35, 15, 5, format="%d%%")
-            t_len = mc4.selectbox("Distance", list(TRIP_PRESETS), index=1)
+            h_pct = mc3.slider("Jam blocks", 5, 35, int(ui["jam_pct"]), 5, format="%d%%")
+            t_len = mc4.selectbox("Distance", dist_opts, index=dist_opts.index(ui["distance"]) if ui["distance"] in dist_opts else 1)
+            ui_new.update(traffic=int(t_lvl), weather=int(w_lvl), jam_pct=int(h_pct), distance=t_len)
             (sr, sc), (dr, dc) = TRIP_PRESETS[t_len]["start"], TRIP_PRESETS[t_len]["dest"]
             sel_seed = 7
             new_cfg = {
@@ -782,8 +839,11 @@ def p1_trip_dialog():
         st.session_state["p1_preset_name"] = preset_pick
         st.session_state["p1_primary_model"] = chosen_model
         st.session_state["p1_view_mode"] = chosen_view
+        st.session_state["p1_show_greedy"] = bool(show_greedy)
         st.session_state["p1_selected_seed"] = int(sel_seed)
         st.session_state["p1_custom_cfg"] = new_cfg
+        if SCENARIO_PRESETS[preset_pick] is None:
+            st.session_state["p1_trip_ui"] = {**ui, **ui_new}
         st.rerun()
 
 
@@ -795,14 +855,23 @@ def p1_compare_dialog():
         P1_BENCH_VIEWS,
         index=P1_BENCH_VIEWS.index(cur_b) if cur_b in P1_BENCH_VIEWS else 0,
     )
+    # Keyed so the chips can be re-sorted after every add/remove (Streamlit appends new picks at the end).
+    pick_key = "p1_dlg_visual_models"
+    if pick_key not in st.session_state:
+        st.session_state[pick_key] = in_display_order(st.session_state["p1_visual_models"])
+
+    def _keep_order():
+        st.session_state[pick_key] = in_display_order(st.session_state[pick_key])
+
     new_models = st.multiselect(
         "Agents shown on 10×10 grids",
         options=ALL_VISUAL_OPTIONS,
-        default=st.session_state["p1_visual_models"],
+        key=pick_key,
+        on_change=_keep_order,
     )
     if st.button("Apply", type="primary", width="stretch"):
         st.session_state["p1_bench_view"] = new_b
-        st.session_state["p1_visual_models"] = new_models or ALL_VISUAL_OPTIONS
+        st.session_state["p1_visual_models"] = in_display_order(new_models) or list(ALL_VISUAL_OPTIONS)
         st.rerun()
 
 
@@ -814,8 +883,8 @@ def p1_playback_dialog(model_names):
     if new_m == modes[0]:
         cur_l = st.session_state["p1_race_left_val"]
         cur_r = st.session_state["p1_race_right_val"]
-        new_l = st.selectbox("Left rider", ALL_VISUAL_OPTIONS, index=ALL_VISUAL_OPTIONS.index(cur_l) if cur_l in ALL_VISUAL_OPTIONS else 5)
-        new_r = st.selectbox("Right rider", ALL_VISUAL_OPTIONS, index=ALL_VISUAL_OPTIONS.index(cur_r) if cur_r in ALL_VISUAL_OPTIONS else 0)
+        new_l = st.selectbox("Left rider", ALL_VISUAL_OPTIONS, index=ALL_VISUAL_OPTIONS.index(cur_l if cur_l in ALL_VISUAL_OPTIONS else "Greedy (Straight)"))
+        new_r = st.selectbox("Right rider", ALL_VISUAL_OPTIONS, index=ALL_VISUAL_OPTIONS.index(cur_r if cur_r in ALL_VISUAL_OPTIONS else "Dueling DQN"))
         new_sm = st.session_state["p1_slider_model_val"]
     else:
         cur_sm = st.session_state["p1_slider_model_val"]
@@ -874,12 +943,13 @@ if step_idx == 0:
     )
     bar_l, bar_r = st.columns([3.5, 1.1], gap="small")
     with bar_l:
+        trip_main, trip_detail = split_trip_label(trip_label)
         st.markdown(
-            f'<div class="trip-chip">'
-            f'<span>📍 <b>{trip_label}</b></span>'
-            f'<span>🤖 Agent: <b>{model_label(primary_model)}</b></span>'
-            f'<span>{view_mode}</span>'
-            f'</div>',
+            trip_chip_html([
+                ("Trip", trip_main, trip_detail),
+                ("Agent", model_label(primary_model), ""),
+                ("View", view_mode, ""),
+            ]),
             unsafe_allow_html=True,
         )
     with bar_r:
@@ -903,21 +973,36 @@ if step_idx == 0:
     zones_avoided = max(0, baseline_sim["hotspot_hits"] - primary_sim["hotspot_hits"])
     target_min = primary_sim["target_min"]
 
-    if not primary_sim["delivered"]:
-        st.warning(f"**{model_label(primary_model)}** ran out of moves before reaching the customer. Try **Dueling DQN** or **D3QN**.")
-    elif time_saved > 0:
-        st.success(
-            f"**{model_label(primary_model)}** arrived in **{primary_sim['minutes']:.1f} min** — "
-            f"**{time_saved:.1f} min faster** than Greedy baseline ({zones_avoided} jam{'s' if zones_avoided != 1 else ''} avoided)."
-        )
-    elif primary_sim["on_time"]:
-        st.success(f"**{model_label(primary_model)}** arrived on time in **{primary_sim['minutes']:.1f} min**.")
+    # Green whenever the customer was reached (late arrivals say so in the text); amber only if it timed out.
+    agent_md = f"**{model_label(primary_model)}**"
+    faster_md = (
+        f"**{time_saved:.1f} min faster** than Greedy baseline "
+        f"({zones_avoided} jam{'s' if zones_avoided != 1 else ''} avoided)"
+    )
+    # Suggest the other neural agents (never the one already chosen, never tabular Q-Learning).
+    other_agents = [model_label(n) for n in policy_names if n not in (primary_model, "Q-Learning")]
+    if len(other_agents) > 1:
+        try_hint = "Try " + ", ".join(f"**{n}**" for n in other_agents[:-1]) + f" or **{other_agents[-1]}**."
+    elif other_agents:
+        try_hint = f"Try **{other_agents[0]}**."
     else:
-        st.warning(f"**{model_label(primary_model)}** arrived in **{primary_sim['minutes']:.1f} min** (target ≤ {target_min:.0f} min).")
+        try_hint = "Try another agent."
+    if not primary_sim["delivered"]:
+        st.warning(f"{agent_md} ran out of moves before reaching the customer. {try_hint}")
+    elif primary_sim["on_time"]:
+        extra = f" — {faster_md}." if time_saved > 0 else "."
+        st.success(f"{agent_md} arrived on time in **{primary_sim['minutes']:.1f} min**{extra}")
+    else:
+        late_by = primary_sim["minutes"] - target_min
+        extra = f" It was still {faster_md}." if time_saved > 0 else ""
+        st.success(
+            f"{agent_md} arrived in **{primary_sim['minutes']:.1f} min** — **{late_by:.1f} min late** "
+            f"(target ≤ {target_min:.0f} min).{extra}"
+        )
 
     if not primary_sim["delivered"]:
         kpi_time = html_kpi("⏱️", "Delivery time", "Not reached", f"Stopped after {primary_sim['steps']} moves", "bad")
-        kpi_saved = html_kpi("⚡", "vs. Greedy baseline", "Did not arrive", "Try Dueling DQN or D3QN", "bad")
+        kpi_saved = html_kpi("⚡", "vs. Greedy baseline", "Did not arrive", "Try another agent in ⚙️ Change trip", "bad")
     else:
         kpi_time = html_kpi(
             "⏱️", "Delivery time", f"{primary_sim['minutes']:.1f} min",
@@ -942,7 +1027,10 @@ if step_idx == 0:
         col_map, col_plan = st.columns([2.2, 1], gap="medium")
         with col_map:
             map_key = (selected_seed, primary_model, json.dumps(custom_cfg, sort_keys=True))
-            map_html = cached_map_html(RESOURCE_VERSIONS, map_key, order_meta, sims, primary_model)
+            map_html = cached_map_html(
+                RESOURCE_VERSIONS, map_key, order_meta, sims, primary_model,
+                bool(st.session_state["p1_show_greedy"]),
+            )
             st.iframe(map_html, height=480)
             st.markdown(
                 '<div class="real-sim">'
@@ -1018,17 +1106,36 @@ elif step_idx == 1:
     with h_r:
         st.write("")
         if st.button("⚙️ Options", width="stretch", key="p1_open_cmp_dlg"):
+            # Drop any draft left by a cancelled (✕) dialog so it reopens with the applied picks.
+            st.session_state.pop("p1_dlg_visual_models", None)
             p1_compare_dialog()
 
     if record and all(name in by_model for name in PART_A_ORDER) and winner:
-        dueling_test, d3qn_test = by_model["Dueling DQN"], by_model["D3QN"]
+        # Built from the saved Part A numbers so the wording stays true if the models are retrained.
+        neural = [n for n in PART_A_ORDER if n != "Q-Learning"]
+        by_on_time = sorted(neural, key=lambda n: by_model[n]["on_time_pct"], reverse=True)
+        top, bottom = by_model[by_on_time[0]]["on_time_pct"], by_model[by_on_time[-1]]["on_time_pct"]
+        spread = top - bottom
+        min_delivered = min(by_model[n]["delivered_pct"] for n in neural)
+        ql_delivered = by_model["Q-Learning"]["delivered_pct"]
+        delivered_txt = "~100%" if min_delivered >= 99.5 else f"at least {min_delivered:.1f}%"
+        if spread <= TIE_POINTS:
+            headline = "The four neural RL agents are effectively tied on single-order delivery"
+            detail = (
+                f"Their on-time rates sit within {spread:.1f} points of each other ({bottom:.1f}–{top:.1f}%), "
+                f"so no single neural agent clearly wins. {winner} was picked as the default because it scored best on validation."
+            )
+        else:
+            headline = f"{by_on_time[0]} leads on single-order delivery"
+            detail = (
+                f"{by_on_time[0]} was on time for {top:.1f}% of orders, ahead of "
+                + ", ".join(f"{n} ({by_model[n]['on_time_pct']:.1f}%)" for n in by_on_time[1:]) + "."
+            )
         answer_card(
             "Bottom line",
-            f"{winner} & D3QN lead on single-order delivery",
-            f"All four neural RL agents delivered ~100% of orders on unseen traffic maps, far ahead of "
-            f"tabular Q-Learning ({by_model['Q-Learning']['delivered_pct']:.1f}%). "
-            f"Dueling DQN ({dueling_test['on_time_pct']:.1f}% on time) and D3QN ({d3qn_test['on_time_pct']:.1f}%) "
-            "were closely matched.",
+            headline,
+            f"All four neural RL agents delivered {delivered_txt} of orders on unseen traffic maps, compared with "
+            f"{ql_delivered:.1f}% for tabular Q-Learning. {detail}",
         )
 
     bench_view = st.session_state["p1_bench_view"]
@@ -1101,11 +1208,10 @@ elif step_idx == 1:
                             axis=alt.Axis(values=list(range(0, 101, 20)))),
                     tooltip=["Agent", alt.Tooltip(f"{field}:Q", format=".1f")],
                 )
+                # Tied -> all four neural agents share the accent; otherwise only the leader named in the headline.
+                highlight = (alt.datum.Agent != "Q-Learning") if neural_tied else (alt.datum.Agent == (test_leader or ""))
                 bars = base.mark_bar(cornerRadiusEnd=4, size=18).encode(
-                    color=alt.condition(
-                        alt.datum.Agent == (winner or ""),
-                        alt.value("#EA580C"), alt.value("#CBD5E1"),
-                    )
+                    color=alt.condition(highlight, alt.value("#EA580C"), alt.value("#CBD5E1"))
                 )
                 labels = base.mark_text(align="left", dx=4, fontSize=11, color="#374151").encode(
                     text=alt.Text(f"{field}:Q", format=".1f")
@@ -1123,9 +1229,9 @@ elif step_idx == 1:
     st.divider()
     section_title(
         "Visual grid comparison on your Step 1 trip",
-        "RL agents beside Greedy (Straight), Dijkstra (Oracle), and Random.",
+        "RL agents beside Dijkstra (Oracle, the fastest route in minutes), Greedy (Straight), and Random.",
     )
-    picked_models = st.session_state["p1_visual_models"]
+    picked_models = in_display_order(st.session_state["p1_visual_models"])
     routes = {}
     for m_name in picked_models:
         try:
@@ -1136,13 +1242,18 @@ elif step_idx == 1:
             pass
 
     if routes:
+        ref_names = ("Greedy (Straight)", "Dijkstra (Oracle)", "Random")
+        # Mark the RL agent(s) that were fastest on THIS trip; ties all get the mark.
+        rl_times = [r["minutes"] for n, r in routes.items() if n not in ref_names and r["delivered"]]
+        best_rl_min = min(rl_times) if rl_times else None
         cols_per_row = min(4, len(routes))
         cards = st.columns(cols_per_row, gap="small")
         for idx, (m_name, route) in enumerate(routes.items()):
-            is_win = m_name == winner
-            is_ref = m_name in ("Greedy (Straight)", "Dijkstra (Oracle)", "Random")
+            is_ref = m_name in ref_names
+            is_win = (not is_ref and route["delivered"] and best_rl_min is not None
+                      and abs(route["minutes"] - best_rl_min) < 0.05)
             border_col = "#16a34a" if is_win else ("#94a3b8" if is_ref else "#e2e8f0")
-            tag = " · 🏆" if is_win else (" · ref" if is_ref else "")
+            tag = " · ⚡ fastest" if is_win else (" · ref" if is_ref else "")
             status = "✅ Delivered" if route["delivered"] else "❌ Timed out"
             with cards[idx % cols_per_row]:
                 st.markdown(

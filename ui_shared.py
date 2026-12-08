@@ -210,11 +210,55 @@ THEME_CSS = """
     .wiz-line { flex: 1; height: 2px; background: var(--line); margin: 0 14px; border-radius: 2px; }
     .wiz-line.done { background: #86EFAC; }
     .trip-chip {
-        display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px;
+        display: flex; align-items: stretch; flex-wrap: nowrap;
         background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
-        padding: 9px 14px; font-size: 0.86rem; color: var(--ink-2);
+        padding: 12px 0; box-sizing: border-box; min-width: 0;
     }
-    .trip-chip b { color: var(--ink); }
+    /* Trip column hugs its text; the other columns share the leftover space equally
+       (and never truncate - the trip name gets the ellipsis first on narrow screens). */
+    .tc-seg { padding: 0 16px; min-width: 0; }
+    .tc-seg:first-child { flex: 0 1 auto; }
+    .tc-seg + .tc-seg { flex: 1 1 0; min-width: max-content; border-left: 1px solid var(--line); }
+    .tc-lbl {
+        font-size: 0.68rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+        color: var(--muted); margin-bottom: 3px;
+    }
+    .tc-val {
+        font-size: 0.92rem; font-weight: 700; color: var(--ink);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .tc-detail { font-weight: 500; color: var(--muted); }
+    /* Phones: the trip name gets its own full-width row; Agent and View share the row below. */
+    @media (max-width: 640px) {
+        .trip-chip { flex-wrap: wrap; row-gap: 10px; }
+        .tc-seg:first-child {
+            flex: 1 0 100%; padding-bottom: 10px; border-bottom: 1px solid var(--line);
+        }
+        .tc-seg:nth-child(2) { border-left: none; }
+        .tc-seg + .tc-seg { min-width: 0; }
+    }
+    /* "Change trip" button: same height and corners as the trip chip beside it */
+    div[data-testid="stHorizontalBlock"]:has(.trip-chip) { align-items: stretch; }
+    div[data-testid="stHorizontalBlock"]:has(.trip-chip) [data-testid="stMarkdownContainer"] { margin-bottom: 0; }
+    div[data-testid="stHorizontalBlock"]:has(.trip-chip) > div[data-testid="stColumn"] > div,
+    div[data-testid="stHorizontalBlock"]:has(.trip-chip) [data-testid="stElementContainer"]:has([data-testid="stButton"]),
+    div[data-testid="stHorizontalBlock"]:has(.trip-chip) [data-testid="stButton"] { height: 100%; }
+    div[data-testid="stHorizontalBlock"]:has(.trip-chip) [data-testid="stButton"] button {
+        height: 100%; padding: 12px 16px; border-radius: 12px;
+    }
+
+    /* ---------- Alerts: same padding/corners as cards, stronger tints ---------- */
+    div[data-testid="stAlertContainer"] {
+        padding: 12px 16px; border-radius: 12px; border: 1px solid transparent;
+    }
+    div[data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]) {
+        background: var(--good-soft); border-color: #86EFAC; color: #14532D;
+    }
+    div[data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]) {
+        background: var(--warn-soft); border-color: #FCD34D; color: #78350F;
+    }
+    div[data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]) *,
+    div[data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]) * { color: inherit; }
     </style>
 """
 
@@ -283,6 +327,37 @@ def html_kpi(icon: str, label: str, value: str, sub: str = "", tone: str = "") -
         f'<div class="kpi"><div class="kpi-label"><span>{icon}</span>{label}</div>'
         f'<div class="kpi-value">{value}</div><div class="kpi-sub {tone}">{sub}</div></div>'
     )
+
+
+def _strip_lead_emoji(text: str) -> str:
+    """'🗺️ Street map' -> 'Street map' (drops a leading emoji token, keeps plain text untouched)."""
+    head, _, rest = text.partition(" ")
+    return rest if rest and not any(ch.isalnum() for ch in head) else text
+
+
+def trip_chip_html(segments: list[tuple[str, str, str]]) -> str:
+    """One-row summary card: [(label, value, detail), ...] rendered as divided columns.
+
+    `value` is shown bold, `detail` (optional) muted after it. Leading emojis are dropped so the
+    card reads as clean text; long values truncate with an ellipsis instead of wrapping.
+    """
+    from html import escape
+    cells = []
+    for label, value, detail in segments:
+        extra = f'<span class="tc-detail"> · {escape(detail)}</span>' if detail else ""
+        cells.append(
+            f'<div class="tc-seg"><div class="tc-lbl">{escape(label)}</div>'
+            f'<div class="tc-val">{escape(_strip_lead_emoji(value))}{extra}</div></div>'
+        )
+    return f'<div class="trip-chip">{"".join(cells)}</div>'
+
+
+def split_trip_label(label: str) -> tuple[str, str]:
+    """'🔥 Rush Hour Storm (Order #17 · 12 moves)' -> ('🔥 Rush Hour Storm', 'Order #17 · 12 moves')."""
+    if label.endswith(")") and " (" in label:
+        main, _, detail = label[:-1].rpartition(" (")
+        return main, detail
+    return label, ""
 
 
 def section_title(title: str, sub: str = "") -> None:

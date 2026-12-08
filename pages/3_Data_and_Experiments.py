@@ -4,6 +4,7 @@ import json
 import sys
 from pathlib import Path
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -20,6 +21,8 @@ FIVE_MODEL_SUMMARY_PATH = BASE_DIR / "compare" / "part_a_summary.json"
 D3QN_RESULT_DIR = BASE_DIR / "d3qn" / "result"
 MULTI_RESULT_DIR = BASE_DIR / "d3qn" / "result_multi"
 EXPLORATION_DIR = BASE_DIR / "exploration" / "zomato_exploration"
+# Same agent order as the One delivery page.
+AGENT_ORDER = ("Q-Learning", "DQN", "Double DQN", "D3QN", "Dueling DQN")
 
 st.set_page_config(page_title="Delivery Route RL · Data & Experiments", page_icon="🔬", layout="wide")
 apply_theme()
@@ -76,14 +79,41 @@ with tab_single:
                         "on_time_pct": "On time (%)",
                         "completed_trip_min": "Completed trip (min)",
                     })
-                    .reindex(["Q-Learning", "DQN", "Double DQN", "Dueling DQN", "D3QN"])
+                    .reindex(list(AGENT_ORDER))
                 )
                 chart_col, table_col = st.columns([1.15, 1])
                 with chart_col:
-                    st.bar_chart(comparison[["Delivered (%)", "On time (%)"]], height=290)
+                    # Side-by-side bars: the two rates are separate percentages, so they must not be stacked.
+                    long = (
+                        comparison[["Delivered (%)", "On time (%)"]]
+                        .rename_axis("Agent").reset_index()
+                        .melt("Agent", var_name="Metric", value_name="Percent")
+                    )
+                    metric_order = ["Delivered (%)", "On time (%)"]
+                    st.altair_chart(
+                        alt.Chart(long).mark_bar(cornerRadiusEnd=3, size=11).encode(
+                            y=alt.Y("Agent:N", sort=list(AGENT_ORDER), title=None,
+                                    axis=alt.Axis(labelLimit=150)),
+                            yOffset=alt.YOffset("Metric:N", sort=metric_order),
+                            x=alt.X("Percent:Q", title="%", scale=alt.Scale(domain=[0, 100])),
+                            color=alt.Color("Metric:N", sort=metric_order, title=None,
+                                            scale=alt.Scale(range=["#2563EB", "#93C5FD"]),
+                                            legend=alt.Legend(orient="bottom")),
+                            tooltip=["Agent", "Metric", alt.Tooltip("Percent:Q", format=".1f")],
+                        ).properties(height=290),
+                        width="stretch",
+                    )
                 with table_col:
-                    st.dataframe(comparison.round(1), width="stretch")
-                neural = comparison.loc[["DQN", "Double DQN", "Dueling DQN", "D3QN"]]
+                    st.dataframe(
+                        comparison.rename_axis("Agent").reset_index(),
+                        hide_index=True, width="stretch",
+                        column_config={
+                            "Delivered (%)": st.column_config.NumberColumn("Delivered", format="%.1f%%"),
+                            "On time (%)": st.column_config.NumberColumn("On time", format="%.1f%%"),
+                            "Completed trip (min)": st.column_config.NumberColumn("Trip (min)", format="%.1f"),
+                        },
+                    )
+                neural = comparison.loc[[n for n in AGENT_ORDER if n != "Q-Learning"]]
                 st.info(
                     f"All four neural RL agents delivered **{neural['Delivered (%)'].min():.1f}–"
                     f"{neural['Delivered (%)'].max():.1f}%** of trips "
@@ -162,6 +192,7 @@ with tab_single:
             st.markdown("**Historical learned agents & ensemble**")
             st.dataframe(learned.style.format(formats), width="stretch", hide_index=True)
             st.markdown("**Rule-based & oracle references**")
+            st.caption("Planner = Dijkstra on the full map, minimising the simulator's reward cost (not travel minutes).")
             st.dataframe(references.style.format(formats), width="stretch", hide_index=True)
         if not benchmark_image.exists() and not benchmark_csv.exists():
             st.info("No saved one-delivery benchmark found.")
@@ -275,6 +306,7 @@ with tab_multi:
             shown.columns = ["Situation", "Agent / Baseline", "Trips completed (%)", "Orders on time (%)", "Avg trip (min)"]
             shown[["Trips completed (%)", "Orders on time (%)"]] *= 100
             st.dataframe(shown.round(1), width="stretch", hide_index=True)
+            st.caption("Dijkstra (Oracle) here picks the lowest-cost drop-off order and path on the full map.")
         if multi_chart.exists():
             st.image(str(multi_chart), width="stretch")
         if not multi_summary.exists() and not multi_chart.exists():

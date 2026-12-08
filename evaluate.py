@@ -68,7 +68,10 @@ def greedy_policy(env) -> int:
 
 
 def planner_policy(env) -> int:
-    """Dijkstra shortest-path oracle with full map knowledge of hotspots and step costs."""
+    """Dijkstra oracle with full map knowledge; minimises the reward's move cost, not travel minutes.
+
+    The app's "Dijkstra (Oracle)" uses compare.learning_view.fastest_time_policy (minutes) instead.
+    """
     base = 1.0 + 0.3 * env.traffic + 0.2 * env.weather
     dist = {env.pos: 0.0}
     first = {env.pos: None}
