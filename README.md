@@ -6,9 +6,10 @@ The raw Kaggle CSV is not redistributed here; download it as `data/zomato_datase
 
 ---
 
-## 🎬 Demo Video
+## 🎬 Live Demo & Video
 
-> [▶ Watch Walkthrough Demo Video](https://github.com/user-attachments/assets/4f7153dd-33f9-4c8d-892e-1278d41dd3f9)
+- **🌐 Live Interactive App:** [https://food-delivery-route-optimization-rl.streamlit.app/](https://food-delivery-route-optimization-rl.streamlit.app/)
+- **▶ Walkthrough Video:** [Watch Demo Video](https://github.com/user-attachments/assets/4f7153dd-33f9-4c8d-892e-1278d41dd3f9)
 
 ---
 
