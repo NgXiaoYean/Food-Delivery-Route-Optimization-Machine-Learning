@@ -300,28 +300,6 @@ def sidebar_header(current: str) -> None:
                 st.page_link(target, label=title, icon=icon, help=desc)
 
 
-def story_cards(items: list[tuple[str, str, str]]) -> None:
-    cards = "".join(
-        f'<div class="story-card"><div class="story-icon">{icon}</div>'
-        f'<div class="story-title">{title}</div><div class="story-text">{text}</div></div>'
-        for icon, title, text in items
-    )
-    st.markdown(f'<div class="story-grid">{cards}</div>', unsafe_allow_html=True)
-
-
-def beginner_model_guide(models: list[tuple[str, str, str | None]]) -> None:
-    cards = []
-    for name, desc, badge in models:
-        badge_html = f'<span class="guide-badge">{badge}</span>' if badge else ""
-        pick_cls = " pick" if badge else ""
-        cards.append(
-            f'<div class="guide-card{pick_cls}">'
-            f'<div class="guide-head"><span class="guide-name">{name}</span>{badge_html}</div>'
-            f'<div class="guide-text">{desc}</div></div>'
-        )
-    st.markdown(f'<div class="guide-grid">{"".join(cards)}</div>', unsafe_allow_html=True)
-
-
 def html_kpi(icon: str, label: str, value: str, sub: str = "", tone: str = "") -> str:
     return (
         f'<div class="kpi"><div class="kpi-label"><span>{icon}</span>{label}</div>'

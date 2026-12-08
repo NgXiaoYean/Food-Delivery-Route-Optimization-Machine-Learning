@@ -8,7 +8,7 @@ import pandas as pd
 
 from compare.learning_view import (catalog, fastest_time_policy, grid_svg, replay,
                                    shortest_distance_policy)
-from dqn.learning_demo import animation_html
+from compare.route_animation import animation_html
 from env import DeliveryEnv
 
 
