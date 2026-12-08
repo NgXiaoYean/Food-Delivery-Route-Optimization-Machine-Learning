@@ -6,14 +6,44 @@ The raw Kaggle CSV is used locally for data preparation and is not redistributed
 
 ---
 
+## 🎬 Demo Video & How to Use
+
+> **Walkthrough Video:** [▶ Watch Demo Video (`demo/demo.mp4`)](demo/demo.mp4)
+> *(Replace `demo/demo.mp4` with your recorded MP4 file, or drag-and-drop your MP4 directly into GitHub's README editor so it embeds as an inline player.)*
+
+### Quick Start (Run the Prototype Locally)
+
+```bash
+# 1. Install dependencies (Python 3.12 / 3.13)
+python -m pip install -r requirements.txt
+
+# 2. Launch the interactive 4-page Streamlit dashboard
+streamlit run app.py
+```
+
+All trained model checkpoints (`.pt` / `.pkl`) and cleaned data (`data/dataset_clean.csv`) are already saved in the repository—**no retraining is required** to run the prototype.
+
+### How to Use the 4-Page Dashboard
+
+1. **🛵 Page 1 — One Delivery (`app.py`):** Follow the guided 4-step walkthrough:
+   - **1 · Start Here:** Quick overview of the problem, traffic jams, and RL agents.
+   - **2 · Try a Route:** Pick a preset (`Rush Hour Jam`, `Bad Weather`, `Normal Trip`), choose any held-out dataset order, or build a custom trip; watch the live animated route playback with **AI Brain policy arrows** and **4-direction Q-value bars**.
+   - **3 · Compare AI:** View the controlled 5-model Part A comparison and Part B equal-tuning results (`Dueling DQN` vs. `D3QN`), and compare all five models on the same order.
+   - **4 · Watch It Learn:** Drag the training-stage slider from **Before training (`0` trips)** to **Fully trained** or run a synchronized side-by-side race using saved training snapshots.
+2. **📦 Page 2 — Several Deliveries (`pages/2_Multi_Order_D3QN.py`):** Test the **D3QN Voting Team** (5-model tuned D3QN ensemble) and Part A models on **1–3 customer trips** across *Normal*, *New order mid-trip*, and *Unfamiliar traffic map* scenarios, with animated multi-stop playback and an optional deterministic restaurant-pickup preview.
+3. **🔬 Page 3 — Data & Experiments (`pages/3_Data_and_Experiments.py`):** Browse saved project evidence—8-step cleaning audit log, missing-data strategy study, EDA charts, 5-model Part A benchmarks, and Part B single-order & multi-order tables.
+4. **🧪 Page 4 — Diagnostics & Stress Audit (`pages/4_Dev_Diagnostics.py`):** Run batch reliability audits (e.g., *Extreme Jam + Storm + 30% hotspots*), inspect worst-case trips with playback, verify milestone progression (`0 → Final`), and run a quick live mini-training sanity check.
+
+---
+
 ## 👥 3-Algorithm Architecture (Mapped to Team Members & Assessment Rubric)
 
 | Module / Folder | Algorithm | Methodology | Part A (Model Selection & Iteration) | Part B (Optimization, Regularization & Ensemble) |
 | :--- | :--- | :--- | :--- | :--- |
 | **`q_learning/`** | **1. Tabular Q-Learning** | Model-Free Tabular TD(0) | Raw 40k Discrete States (`v1`, 15.6% success) $\rightarrow$ Refined Relative + Hotspot States (`v2`, 73.8% success) | Validation search over LR ($\alpha$), Discount ($\gamma$), & L2 Q-Table Regularization (`weight_decay=1e-3`) $\rightarrow$ **92.8% delivered (same map, 64/16/20 split)** / **72.0% delivered (unseen map 202)** |
-| **`dqn/`** | **2. Deep Q-Network (DQN)** | Value-Based Deep RL (MLP + Replay + Target Net) | `v1` Raw 8D (23.0%) $\rightarrow$ `v2` +Direction & Scaling (**100%**, 29.09 reward) $\rightarrow$ `v3` +Hotspot Radar (**100%**, 30.02 reward) | Validation hyperparameter search (Double-Q update), Missing-Data Handling Study, & Stress Testing across 4 extreme scenarios |
+| **`dqn/`** | **2. Deep Q-Network (DQN)** | Value-Based Deep RL (MLP + Replay + Target Net) | `v1` Raw 8D (23.0%) $\rightarrow$ `v2` +Direction & Scaling (**100%**, 29.09 reward) $\rightarrow$ `v3` +Hotspot Radar (**100%**, 30.02 reward) | 12-trial random search with successive halving (`Tuned DQN`, **30.62**; `DQN Ensemble`, **30.72**), Missing-Data Handling Study, & Stress Testing across 4 extreme scenarios |
 | **`d3qn/`** | **3. Dueling Double DQN (D3QN)** | Dual-Stream Value $V(s)$ + Advantage $A(s,a)$ & Double Q-Update | Controlled 4-way DQN-family comparison (`DQN`, `Double DQN`, `Dueling DQN`, `D3QN` in `compare/part_a_comparison.py` & `d3qn/ladder_multi.py`) | Multi-order (`env_multi.py`, 1–3 customers, 70/15/15 split): Validation Random Search, 5-Seed Ensemble with Paired Bootstrap 95% CIs, One-at-a-Time Ablation, 10-Rule Sensitivity, Calibrated Clock & Grid-Size Scalability |
-| **`evaluate.py` & `app.py`** | **Ensembles & Streamlit Prototype** | Standardized Q-Value Fusion | Automated 8-metric single-order & multi-order benchmarks against `Random`, `Greedy`, and `Dijkstra Planner` | Historical single-seed D3QN checkpoint (**30.79 reward**, 0.52 hotspots); separate tuned Part B D3QN five-seed result: **30.40 mean reward** on the seen map (`d3qn/result_single/final_test_summary.csv`). The historical 3-family ensemble scored **30.69 reward**. The multi-order study includes a 5-seed `D3QN` ensemble and a 3-page **Streamlit Prototype UI** (`app.py`, `pages/2_Multi_Order_D3QN.py`, `pages/3_Data_and_Experiments.py`). These different runs are not a fair ranking. |
+| **`evaluate.py` & `app.py`** | **Ensembles & Streamlit Prototype** | Standardized Q-Value Fusion | Automated 8-metric single-order & multi-order benchmarks against `Random`, `Greedy`, and `Dijkstra Planner` | Historical single-seed D3QN checkpoint (**30.79 reward**, 0.52 hotspots); separate tuned Part B D3QN five-seed result: **30.40 mean reward** (vs. tuned Dueling DQN **30.94**) on the seen map (`d3qn/result_single/final_test_summary.csv`). The historical 3-family ensemble scored **30.69 reward**. The multi-order study includes a 5-seed `D3QN` ensemble and a 4-page **Streamlit Prototype UI** (`app.py`, `pages/2_Multi_Order_D3QN.py`, `pages/3_Data_and_Experiments.py`, `pages/4_Dev_Diagnostics.py`). These different runs are not a fair ranking. |
 
 > **Note on Tabular Q-Learning on Seen vs. Unseen Maps (`92.8%` vs. `72.0%` / `57.8%`):**
 > - **`92.8%` (Seen Map `map_seed=0`, `q_learning/q_learning_pipeline.py`):** Trained on `map_seed=0` (64/16/20 split, validation-selected L2 `weight_decay=1e-3`) and evaluated on the same fixed hotspot map (`map_seed=0`).
@@ -35,6 +65,9 @@ The raw Kaggle CSV is used locally for data preparation and is not redistributed
 │   └── data_checks.csv                # Empirical verification of negative-GPS & dropped-row assumptions
 ├── compare/                           # Official Part A Controlled 5-Model Comparison (64/16/20 split, 5 seeds)
 │   ├── part_a_comparison.py           # Runs Q-Learning, DQN, Double DQN, Dueling DQN, D3QN on identical budget
+│   ├── learning_view.py               # Checkpoint replay, policy arrows, and learning-history helpers
+│   ├── route_animation.py             # Single-delivery animated playback & side-by-side race player
+│   ├── multi_route_animation.py       # Multi-delivery animated playback player (1-3 customers + mid-trip)
 │   └── part_a_summary.json            # Portable 5-seed summary loaded by pages/3_Data_and_Experiments.py
 ├── d3qn/                              # Algorithm 3: Dueling Double DQN (D3QN) — Multi-Order & Single-Order
 │   ├── d3qn_multi.py                  # Multi-order Stage A (arch check), Stage B (random search), Stage C (5 seeds)
@@ -70,14 +103,21 @@ The raw Kaggle CSV is used locally for data preparation and is not redistributed
 │   └── error_analysis/                # Single-order breakdown tables & charts by traffic, weather & distance
 ├── tests/
 │   ├── test_core.py                   # Splits, reproducibility, rewards, Double-Q and planner
+│   ├── test_dqn_part_b.py             # DQN Part B successive-halving & ensemble checks
 │   ├── test_learning_models.py        # Saved-model and training-stage checks
 │   ├── test_learning_view.py          # Learning replay and checkpoint checks
-│   └── test_multi_pickup_demo.py      # Several-delivery restaurant pickup checks
+│   ├── test_multi_pickup_demo.py      # Several-delivery restaurant pickup checks
+│   ├── test_submission_fixes.py       # Leakage, Bellman target, and protocol regression checks
+│   └── test_ui_cache.py               # Bounded UI cache invalidation and isolation checks
 ├── pages/
 │   ├── 2_Multi_Order_D3QN.py          # Page 2: Multi-order D3QN interactive simulator & 2,000-trip results
 │   ├── 3_Data_and_Experiments.py      # Page 3: Saved project evidence (cleaning, 5-model Part A, benchmarks)
+│   ├── 4_Dev_Diagnostics.py           # Page 4: Stress audits, milestone sanity & live mini-training check
+│   ├── multi_pickup_demo.py           # Deterministic multi-restaurant pickup leg preview helper
 │   └── multi_trip_setup.py            # Trip preparation helper for dataset/example/custom multi-order demos
-├── ui_shared.py                       # Shared CSS theme and 3-page sidebar navigation switcher
+├── multi_route_map.py                 # Multi-order projected route basemap renderer
+├── ui_cache.py                        # Bounded Streamlit data/model/route caching with version invalidation
+├── ui_shared.py                       # Shared CSS theme and 4-page sidebar navigation switcher
 ├── clean_data.py                      # 8-stage data cleaning pipeline
 ├── data_checks.py                     # Verification of negative-coordinate & removed-row distributions
 ├── missing_data_study.py              # Empirical comparison of 3 missing-value strategies
@@ -136,7 +176,7 @@ python evaluate_unseen_map.py
 python analyze_errors.py
 pytest tests/ -q
 
-# 6. Launch Interactive 3-Page Streamlit Dashboard
+# 6. Launch Interactive 4-Page Streamlit Dashboard
 streamlit run app.py
 ```
 
