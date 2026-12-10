@@ -74,7 +74,7 @@ We evaluate **five value-based RL algorithms** (`Tabular Q-Learning`, `DQN`, `Do
 ├── run_part_a.py / run_part_b.py # Automated Part A & Part B orchestration runners
 ├── compare/                      # Controlled 5-model Part A comparison & playback players
 ├── q_learning/                   # Tabular Q-Learning pipeline & saved Q-table
-├── dqn/                          # DQN v1-v3, successive-halving Part B tuning & stress tests
+├── dqn/                          # DQN (8/11/15 inputs), successive-halving Part B tuning & stress tests
 ├── d3qn/                         # Single-order & multi-order Dueling/D3QN tuning, ensembles & studies
 ├── evaluate.py / evaluate_unseen_map.py / analyze_errors.py
 ├── data/                         # Cleaned dataset, cleaning log & verification CSVs

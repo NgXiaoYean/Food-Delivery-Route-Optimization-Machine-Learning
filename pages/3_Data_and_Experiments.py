@@ -23,6 +23,23 @@ MULTI_RESULT_DIR = BASE_DIR / "d3qn" / "result_multi"
 EXPLORATION_DIR = BASE_DIR / "exploration" / "zomato_exploration"
 # Same agent order as the One delivery page.
 AGENT_ORDER = ("Q-Learning", "DQN", "Double DQN", "D3QN", "Dueling DQN")
+DISPLAY_RENAMES = {
+    "Dueling DDQN": "D3QN",
+    "Tuned DDQN": "Double DQN",
+    "DQN v1": "DQN (8 raw inputs)",
+    "DQN v2": "DQN (11 inputs)",
+    "DQN v3": "DQN (15 inputs)",
+    "baseline_v3": "DQN (15 inputs, baseline)",
+}
+
+
+def _clean_display_df(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    out.columns = [DISPLAY_RENAMES.get(c, c) for c in out.columns]
+    for col in ("agent", "config"):
+        if col in out.columns:
+            out[col] = out[col].replace(DISPLAY_RENAMES)
+    return out
 
 st.set_page_config(page_title="Delivery Route RL · Data & Experiments", page_icon="🔬", layout="wide")
 apply_theme()
@@ -178,9 +195,7 @@ with tab_single:
         if benchmark_image.exists():
             st.image(str(benchmark_image), width="stretch")
         if benchmark_csv.exists():
-            benchmark = read_csv(benchmark_csv)
-            if "agent" in benchmark.columns:
-                benchmark["agent"] = benchmark["agent"].replace({"Dueling DDQN": "D3QN", "Tuned DDQN": "Double DQN"})
+            benchmark = _clean_display_df(read_csv(benchmark_csv))
             formats = {
                 "success_rate": "{:.1%}", "avg_reward": "{:.2f}", "avg_steps": "{:.2f}",
                 "avg_delivery_time_min": "{:.2f}", "on_time_rate": "{:.1%}",
@@ -199,9 +214,9 @@ with tab_single:
 
     training_curves = [
         (QL_RESULT_DIR / "ql_learning_curves.png", "Q-Learning"),
-        (DQN_RESULT_DIR / "dqn_learning_curve_v1.png", "DQN v1"),
-        (DQN_RESULT_DIR / "dqn_learning_curve_v2.png", "DQN v2"),
-        (DQN_RESULT_DIR / "dqn_learning_curve_v3.png", "DQN v3"),
+        (DQN_RESULT_DIR / "dqn_learning_curve_v1.png", "DQN (8 raw inputs)"),
+        (DQN_RESULT_DIR / "dqn_learning_curve_v2.png", "DQN (11 inputs)"),
+        (DQN_RESULT_DIR / "dqn_learning_curve_v3.png", "DQN (15 inputs)"),
         (D3QN_RESULT_DIR / "d3qn_learning_curves.png", "Double DQN & D3QN"),
     ]
     training_curves = [(p, lbl) for p, lbl in training_curves if p.exists()]
@@ -228,17 +243,16 @@ with tab_single:
             if path.exists():
                 found_tuning = True
                 st.markdown(f"**{lbl}**")
-                st.dataframe(read_csv(path), width="stretch", hide_index=True)
+                st.dataframe(_clean_display_df(read_csv(path)), width="stretch", hide_index=True)
         if not found_tuning and not analysis_image.exists():
             st.info("No tuning results saved yet.")
 
     robustness_csv = DQN_RESULT_DIR / "part_b_robustness_results.csv"
     with st.expander("🌪️ Extreme traffic & weather stress tests"):
         if robustness_csv.exists():
-            robustness = read_csv(robustness_csv)
+            robustness = _clean_display_df(read_csv(robustness_csv))
             required = {"agent", "scenario", "on_time_rate", "avg_delivery_time_min"}
             if required <= set(robustness.columns):
-                robustness["agent"] = robustness["agent"].replace({"Tuned DDQN": "Tuned Double DQN"})
                 robustness["scenario"] = robustness["scenario"].str.replace(r"^\d+\.\s*", "", regex=True)
                 on_time_col, duration_col = st.columns(2)
                 on_time_col.markdown("**On-time rate (%) — higher is better**")
@@ -265,7 +279,7 @@ with tab_single:
             st.image(str(error_image), width="stretch")
         if hotspot_csv.exists():
             st.markdown("**Average moves through traffic jams by traffic level**")
-            st.dataframe(read_csv(hotspot_csv), width="stretch", hide_index=True)
+            st.dataframe(_clean_display_df(read_csv(hotspot_csv)), width="stretch", hide_index=True)
         if not error_image.exists() and not hotspot_csv.exists():
             st.info("No error analysis saved yet.")
 
